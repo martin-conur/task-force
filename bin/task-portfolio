@@ -42,9 +42,10 @@ several unrelated projects together: `task-monitor --portfolio <name>` and
 `task-monitor-snapshot --portfolio <name>` show only its repos.
 
   list   every portfolio, with how many repos it resolves to
-  show   a portfolio's entries and what each resolves to: the repo's main
-         checkout and its loadout (`not initialized` when task-init has not
-         run there), or `missing` / `not a git repo`
+  show   a portfolio's signal thresholds, then its entries and what each
+         resolves to: the repo's main checkout and its loadout (`not
+         initialized` when task-init has not run there), or `missing` /
+         `not a git repo`
   add    add entries, creating the portfolio if it does not exist. An entry
          is a path or a glob (quote it, so the shell leaves it to
          task-portfolio: "~/gits/personal/*"). A relative path is made
@@ -65,6 +66,16 @@ ${TASK_FORCE_HOME:-~/.task-force}/portfolios/<name>.toml:
     "/Users/me/gits/api",
     "~/gits/personal/*",
   ]
+
+An optional [signals] table after the array, edited by hand and kept by add
+and rm, sets the thresholds of `task-monitor-snapshot --portfolio <name>`'s
+delivery signals. Each key is a whole number; one left out keeps its default:
+
+  [signals]
+  review_days = 3    # a PR in review longer than this
+  idle_hours = 24    # a worker idle or awaiting longer than this
+  drought_days = 7   # nothing merged this long, with work in flight or queued
+  queue_days = 7     # a queue item never dispatched this long
 
 Background and history: docs/shell-commands.md in the task-force repo.
 EOF
@@ -95,12 +106,14 @@ _normalize() {
 }
 
 # Write <name>'s file from the entries on stdin, one per line. Atomic, so a
-# reader never sees half a file.
+# reader never sees half a file. A [signals] table (#412) is hand-written and
+# kept as it is, from its header to the end of the file.
 _write() {
-  local f tmp entry
+  local f tmp entry signals=""
   f=$(aw_portfolio_file "$1")
   mkdir -p "$(dirname "$f")"
   tmp="$f.tmp.$$"
+  [[ -f "$f" ]] && signals=$(awk '/^[ \t]*\[[ \t]*signals[ \t]*\][ \t]*(#.*)?\r?$/ { p = 1 } p' "$f")
   {
     printf '# task-portfolio %s: repo paths and globs, resolved when read.\n' "$1"
     printf '# Written by task-portfolio add / rm; hand edits are kept as entries.\n'
@@ -112,6 +125,7 @@ _write() {
       printf '  "%s",\n' "$entry"
     done
     printf ']\n'
+    [[ -z "$signals" ]] || printf '\n%s\n' "$signals"
   } > "$tmp"
   mv -f "$tmp" "$f"
 }
@@ -152,9 +166,15 @@ _loadout_of() {
 
 cmd_show() {
   _need_name "${1:-}"
-  local name="$1" entries entry status path
+  local name="$1" entries entry status path thresholds key value source
   entries=$(aw_portfolio_entries "$name") || exit 1
+  thresholds=$(aw_portfolio_thresholds "$name") || exit 1
   printf '%s  (%s)\n' "$name" "$(aw_portfolio_file "$name")"
+  printf '  signals:'
+  while IFS=$'\t' read -r key value source; do
+    printf ' %s=%s%s' "$key" "$value" "$([[ "$source" == set ]] && echo ' (set)')"
+  done <<<"$thresholds"
+  printf '\n'
   if [[ -z "$entries" ]]; then
     echo "  no entries (task-portfolio add $name <repo>...)"
     return 0

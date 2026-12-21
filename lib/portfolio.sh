@@ -25,6 +25,17 @@
 #     an existing path in no git repo is `not-a-repo`.
 # A repo may be in several portfolios, and twice in one: it is listed once.
 #
+# After the array, an optional `[signals]` table sets the delivery-signal
+# thresholds of task-monitor-snapshot's portfolio digest (#412). Every key is
+# optional and a whole number; a key left out keeps its default
+# (aw_portfolio_thresholds):
+#
+#   [signals]
+#   review_days = 3    # a PR in review longer than this
+#   idle_hours = 24    # a worker idle or awaiting longer than this
+#   drought_days = 7   # nothing merged for this long while work is in flight or queued
+#   queue_days = 7     # a queue item waiting this long, never dispatched
+#
 # Must run on /bin/bash 3.2 under `set -euo pipefail` (task-monitor-snapshot
 # does): no associative arrays, no mapfile, no empty-array expansion.
 #
@@ -36,6 +47,8 @@
 #   aw_portfolio_entries <name>        its entries, one per line, as written
 #   aw_portfolio_resolve_entry <entry> `<status>\t<path>` lines (see above)
 #   aw_portfolio_repos <name>          its repos' main checkouts, one per line
+#   aw_portfolio_thresholds <name>     `<key>\t<value>\t<default|set>` per threshold
+#   aw_portfolio_history_dir <name>    where the digest keeps its daily history
 
 # shellcheck source=lib/repo-name.sh
 source "$(dirname "${BASH_SOURCE[0]}")/repo-name.sh"
@@ -109,6 +122,16 @@ aw_portfolio_entries() {
       if (inarr) { items(); next }
       skipws()
       if (pos > length(s) || substr(s, pos, 1) == "#") next
+      # The [signals] table (#412): aw_portfolio_thresholds reads its keys.
+      if (substr(s, pos) ~ /^\[[ \t]*signals[ \t]*\][ \t]*(#.*)?$/) {
+        if (!done) fail("[signals] goes after the repos array")
+        insig = 1; next
+      }
+      if (insig) {
+        if (substr(s, pos) ~ /^[A-Za-z0-9_-]+[ \t]*=/) next
+        fail("expected <threshold> = <whole number> in [signals]")
+      }
+      if (substr(s, pos, 1) == "[") fail("unknown table; the only one is [signals]")
       if (done) fail("unexpected text after the repos array")
       if (substr(s, pos) !~ /^repos[ \t]*=[ \t]*\[/) fail("expected repos = [")
       pos = index(s, "[") + 1
@@ -210,4 +233,47 @@ aw_portfolio_repos() {
     [[ -n "$entry" ]] || continue
     aw_portfolio_resolve_entry "$entry"
   done <<<"$entries" | awk -F '\t' '$1 == "repo" && !seen[$2]++ { print $2 }'
+}
+
+# The delivery-signal thresholds and their defaults (#412), in the order the
+# digest names them. The defaults live here and nowhere else.
+_AW_PORTFOLIO_THRESHOLDS='review_days=3 idle_hours=24 drought_days=7 queue_days=7'
+
+# aw_portfolio_thresholds <name>
+#
+# One `<key>\t<value>\t<source>` line per threshold, every one of them: the
+# value the portfolio's [signals] table sets (source `set`), else the default
+# (`default`). Fails, saying so on stderr, as aw_portfolio_entries does, and on
+# an unknown key or a value that is not a whole number (2).
+aw_portfolio_thresholds() {
+  local f
+  aw_portfolio_entries "$1" >/dev/null || return $?
+  f=$(aw_portfolio_file "$1")
+  awk -v file="$f" -v defaults="$_AW_PORTFOLIO_THRESHOLDS" '
+    function fail(msg) { printf "Error: %s:%d: %s\n", file, NR, msg > "/dev/stderr"; failed = 1; exit 2 }
+    BEGIN {
+      n = split(defaults, pairs, " ")
+      for (i = 1; i <= n; i++) { split(pairs[i], kv, "="); key[i] = kv[1]; val[kv[1]] = kv[2]; src[kv[1]] = "default" }
+    }
+    { l = $0; sub(/\r$/, "", l); sub(/^[ \t]+/, "", l) }
+    l ~ /^\[[ \t]*signals[ \t]*\][ \t]*(#.*)?$/ { insig = 1; next }
+    !insig || l == "" || l ~ /^#/ { next }
+    {
+      k = l; sub(/[ \t]*=.*/, "", k)
+      v = l; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t]*(#.*)?$/, "", v)
+      if (!(k in val)) fail("unknown threshold " k " (known: review_days, idle_hours, drought_days, queue_days)")
+      if (v !~ /^[0-9]+$/) fail(k " must be a whole number, got: " v)
+      val[k] = v + 0; src[k] = "set"
+    }
+    END {
+      if (failed) exit 2
+      for (i = 1; i <= n; i++) printf "%s\t%s\t%s\n", key[i], val[key[i]], src[key[i]]
+    }
+  ' "$f"
+}
+
+# The digest's daily history (#412): <dir>/<name>/history/<YYYY-MM-DD>.json.
+# Beside the .toml, in the directory the director of #410 works in.
+aw_portfolio_history_dir() {
+  printf '%s/%s/history' "$(aw_portfolio_dir)" "$1"
 }

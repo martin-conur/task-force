@@ -332,3 +332,41 @@ queue_file() { sed 's/\t/<TAB>/g' "$QUEUE"; }
   run nx add 'https://www.notion.so/acme/Fix-auth-abc123#section' 'https://github.com/acme/widgets/issues/7?x=1'
   assert_output "queue: https://www.notion.so/acme/Fix-auth-abc123 7"
 }
+
+# ----- queue.since (#412) -----------------------------------------------------
+
+# queue.since with the times replaced by `T` when they equal <time>, so a test
+# can say which refs kept an old time.
+since_file() { sed "s/\t$1\$/<TAB>OLD/; s/\t20[0-9-]*T[0-9:]*Z\$/<TAB>NEW/" "$QUEUE.since"; }
+
+@test "queue.since: each ref's first-queued time, kept across set, add and notes; dropped with the ref" {
+  nx add 5 7 >/dev/null
+  run cut -f1 "$QUEUE.since"
+  assert_output "$(printf '5\n7')"
+  printf '5\t2026-01-01T00:00:00Z\n7\t2026-01-01T00:00:00Z\n' > "$QUEUE.since"
+  nx set '#7' 9 5 --note 5=later >/dev/null
+  run since_file 2026-01-01T00:00:00Z
+  assert_output "$(printf '7<TAB>OLD\n9<TAB>NEW\n5<TAB>OLD')"
+  nx rm https://github.com/acme/widgets/issues/7 >/dev/null
+  run since_file 2026-01-01T00:00:00Z
+  assert_output "$(printf '9<TAB>NEW\n5<TAB>OLD')"
+  nx clear >/dev/null
+  assert [ ! -e "$QUEUE.since" ]
+}
+
+@test "queue.since: a ref queued before it existed is dated by the queue file's last write" {
+  mkdir -p "$(dirname "$QUEUE")"
+  printf '5\n' > "$QUEUE"
+  touch -t 202601020304 "$QUEUE"
+  local written; written=$(jq -rn --argjson e "$(stat -c %Y "$QUEUE" 2>/dev/null || stat -f %m "$QUEUE")" '$e | todate')
+  nx add 6 >/dev/null
+  run since_file "$written"
+  assert_output "$(printf '5<TAB>OLD\n6<TAB>NEW')"
+}
+
+@test "queue.since: the snapshot reports each queued item's time as queued_at" {
+  nx set 5 >/dev/null
+  run /bin/bash "$SNAP" --local
+  assert_success
+  assert_equal "$(jq -r '.repos[0].next.items[0].queued_at' <<<"$output")" "$(cut -f2 "$QUEUE.since")"
+}

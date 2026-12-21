@@ -325,3 +325,13 @@ _aw_tracker_pr_item_default() {
 # read (jira / notion), so it prints nothing and succeeds — "the section says it
 # is empty" is the decided behaviour there, not a failure to fall back from.
 aw_tracker_next_fallback() { :; }
+
+# aw_tracker_open_numbers <repo_root>
+#
+# The numbers of the tracker's open items, as one JSON array, for the portfolio
+# digest's "merged, but its issue is still open" signal (#412): a done item
+# whose `number` is in it was delivered by a merged PR and never closed. The
+# default prints `null`, meaning "this tracker cannot say", and succeeds: the
+# shell can read no jira or notion state, and a local task's number is not an
+# issue a PR closes. Returns non-zero when the forge does not answer.
+aw_tracker_open_numbers() { echo null; }

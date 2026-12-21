@@ -63,11 +63,13 @@ TRACKER_HOOKS_TASK_REVIEWER=(
   aw_tracker_review_no_spec_warning
 )
 # What bin/task-monitor-snapshot asks of a tracker (#273): describe an item, link
-# a merged PR to the item it delivers, and list the Todo fallback for "Next".
+# a merged PR to the item it delivers, list the Todo fallback for "Next", and
+# (#412) say which items are still open.
 TRACKER_HOOKS_TASK_MONITOR=(
   aw_tracker_item_describe
   aw_tracker_pr_item
   aw_tracker_next_fallback
+  aw_tracker_open_numbers
 )
 # No _default.sh on the agent axis: every agent module defines every hook, so
 # this list is what a new agent module has to implement.

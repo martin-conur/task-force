@@ -629,6 +629,7 @@ With task-force a ticket takes minutes, and a session runs ten or more of them, 
 task-monitor-snapshot --json            # this repo
 task-monitor-snapshot --all             # every repo radio knows about, one entry each
 task-monitor-snapshot --portfolio work  # only portfolio work's repos, each one even before it has a PM
+task-monitor-snapshot --portfolio work --brief  # the portfolio digest: per repo PM, counts, delivery signals, trend, handoff note
 task-monitor-snapshot --local           # disk only: no forge calls, merged with the last full run
 task-monitor-snapshot --local --brief   # the same board as at most 40 lines of text: what a fresh PM start prints
 ```
@@ -690,6 +691,8 @@ task-monitor --portfolio work                       # the overview, that portfol
 ```
 
 A portfolio lives outside every repo, in `$TASK_FORCE_HOME/portfolios/<name>.toml`. Entries resolve to each repo's main checkout when read, so a worktree path names its repo and a glob picks up a repo cloned later; a glob skips anything that is not a repo, and `show` flags paths that are missing. A repo may be in several portfolios. Unlike `--all`, `--portfolio` lists every member, including one that has no PM yet. Details in [`docs/shell-commands.md`](docs/shell-commands.md#task-portfolio).
+
+**The portfolio digest** (#412, phase 2 of #410). `task-monitor-snapshot --portfolio work --brief` answers "how is everything going, what is slipping?" in at most 10 lines per repo: whether its PM is live, how much is in flight and next, how many PRs merged in the last 24 hours and 7 days, its **delivery signals**, a trend line, and then its PM's handoff note in at most 6 lines. The whole digest is capped at 200 lines, so a ten-repo portfolio still fits one context. "Behind" means activity only, never a due date. A signal fires for a PR in review over 3 days, an in-flight worker idle or awaiting over 24 hours, a non-empty queue or backlog with no live PM, nothing merged in 7 days while work is in flight or queued, a merged PR whose `Closes #N` issue is still open (gh only), and a queue item waiting over 7 days and never dispatched. A `[signals]` table in the portfolio's toml overrides any of those thresholds (`task-portfolio --help`). Each full run records the day's counts and signals in `$TASK_FORCE_HOME/portfolios/<name>/history/<date>.json`, and the trend line compares with the oldest day of the last week, for example `merged 7d: 5 → 1 · stale PRs: 0 → 3`. `--local` reads that history but never writes it. Without `--brief`, the same data is in the JSON, under each repo's `delivery` ([schema](docs/task-monitor-schema.md#delivery)).
 
 ## `task-monitor` — the board, live
 

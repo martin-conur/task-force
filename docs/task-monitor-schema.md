@@ -17,9 +17,9 @@ task-monitor-snapshot [--json | --brief] [--all | --portfolio NAME] [--local] [-
 | flag | effect |
 |---|---|
 | `--json` | the output format: this document. It is the default, and the flag is accepted for clarity |
-| `--brief` | the board digest instead of JSON: the repo as at most 40 lines of text, then its handoff note (see [The board digest](#the-board-digest)). One repo only, so not with `--all` |
+| `--brief` | the board digest instead of JSON: the repo as at most 40 lines of text, then its handoff note (see [The board digest](#the-board-digest)). One repo only, so not with `--all`. With `--portfolio`, the [portfolio digest](#the-portfolio-digest) instead |
 | `--all` | every repo a radio session file names (`REPO=`, resolved to its main checkout), plus the current one |
-| `--portfolio NAME` | the repos of portfolio `NAME` ([`task-portfolio`](shell-commands.md#task-portfolio)), resolved to their main checkouts, and nothing else: not the current repo, not other repos radio knows. A member no session names yet is still described, with a `pm` whose `state` is `null`. Not with `--all`, `--brief` or `--repo`; an empty portfolio is `"repos": []` |
+| `--portfolio NAME` | the repos of portfolio `NAME` ([`task-portfolio`](shell-commands.md#task-portfolio)), resolved to their main checkouts, and nothing else: not the current repo, not other repos radio knows. A member no session names yet is still described, with a `pm` whose `state` is `null`. Each repo also carries [`delivery`](#delivery), the document a top-level [`portfolio`](#top-level), and a full run writes the day's [history](#history). Not with `--all` or `--repo`; an empty portfolio is `"repos": []` |
 | `--local` | no forge calls. Reads disk only and merges with the last full run's cache |
 | `--repo DIR` | describe the repo containing `DIR` instead of `$PWD` |
 
@@ -39,6 +39,12 @@ as `task-monitor` does (#307).
 renamed or retyped. New fields can appear within version 1, so a reader must
 ignore fields it does not know.
 
+Revisions within version 1:
+
+| issue | added |
+|---|---|
+| #412 | top-level `portfolio`, repo `delivery` (both with `--portfolio` only), `next.items[].queued_at`. Additive, so still `1`: task-monitor refuses any other version, and the portfolio document is the one it reads |
+
 ## Top level
 
 | field | type | meaning |
@@ -47,6 +53,7 @@ ignore fields it does not know.
 | `generated_at` | ISO-8601 UTC | when this document was produced |
 | `mode` | `"full"` \| `"local"` | `local` when run with `--local` |
 | `repos` | array of repo | the current repo first, then the others by path |
+| `portfolio` | object | with `--portfolio` only: `name`, and `thresholds`, the [delivery](#delivery) thresholds in effect |
 
 ## Repo
 
@@ -65,6 +72,7 @@ ignore fields it does not know.
 | `done` | object | `window_hours` (24), `min_items` (10) and `items` |
 | `attention` | object | `active` and `signals` |
 | `handoff` | object \| null | the previous PM's handoff note (see below), or null |
+| `delivery` | object | with `--portfolio` only: whether work is moving (see [`delivery`](#delivery)) |
 
 ### `pm`
 
@@ -175,7 +183,11 @@ that PR:
 
 ### `next`
 
-`items[]` are item objects plus `note` (string or null).
+`items[]` are item objects plus `note` (string or null) and `queued_at`
+(ISO-8601 UTC or null): when the ref was first queued, from the
+`queue.since` file `task-monitor-queue` keeps beside the queue (#412). Null for
+a tracker item, and for a ref queued before that file existed until the next
+queue write dates it.
 
 - `source: "queue"`: the PM's queue, in its order. It is read from
   `${TASK_FORCE_HOME}/monitor/<name>/queue`, one ref per line, with an optional
@@ -250,6 +262,55 @@ state on kiro" section has the evidence (#278).
 A role belongs to the longest repo name it starts with, so
 `worker-task-force-x` is `task-force`'s even when a repo named `task` exists.
 
+### `delivery`
+
+With `--portfolio` only (#412, epic #410): the delivery picture a director reads
+across a portfolio. "Behind" means activity only: no due dates, milestones or
+goals. Every value is read from data the rest of the repo object already
+joined, so `--local` computes it from disk and the cache.
+
+| field | meaning |
+|---|---|
+| `thresholds` | `{review_days, idle_hours, drought_days, queue_days}`, the same as the top-level `portfolio.thresholds` |
+| `pm_live` | the PM has a session whose heartbeat (the primary's, for an `--also` alias) is under an hour old, radio's own "looks dead" line. A PM idle for longer reads as not live |
+| `merges` | `{last_24h, last_7d, last_at}` over every merged PR in the forge's merged index (its last 50), whether or not it delivered an item. Null until the forge has answered |
+| `counts` | `{in_flight, next, merged_24h, merged_7d, stale_prs, idle_workers, open_after_merge, stale_queue}`: what the history records and the trend compares |
+| `signals` | the delivery signals, below |
+| `trend` | `{since, counts}`: the counts of the oldest [history](#history) day of the last 7 (today left out), or null when there is none |
+
+Each signal has a `kind`, a `text` in words, and its own fields:
+
+| `kind` | fires when | extra fields |
+|---|---|---|
+| `pr-review-stale` | a PR the forge lists as open has a review intent on radio (`review-requested` onward, rebuilt as for `attention`), the first of them over `review_days` ago, and its last is not `approved-and-merged` | `prs: [{number, since, days}]` |
+| `worker-idle` | an in-flight worker's session is `idle` or `awaiting` with a heartbeat over `idle_hours` old. Radio rewrites the heartbeat on every state change, so its age is how long the worker has been in that state | `workers: [{slug, label, state, since, hours}]` |
+| `no-live-pm` | Next (queue or tracker backlog) is not empty and `pm_live` is false | `next` |
+| `merge-drought` | something is in flight or next, and the last merge the forge lists is over `drought_days` ago. A repo with no merged PR at all is not judged: how long it has gone without one is unknown | `last_merged_at` |
+| `merged-issue-open` | a Done item a merged PR delivered (`Closes #N`) is still open on the tracker. gh only: the other trackers cannot say, so it never fires there | `items: [{number, label, pr, merged_at}]` |
+| `queue-stale` | a queue item's `queued_at` is over `queue_days` ago. `task-work` drops what it dispatches, so a queued item has never been dispatched | `items: [{ref, label, queued_at, days}]` |
+
+The thresholds default to 3 days, 24 hours, 7 days and 7 days. A portfolio
+overrides any of them in a `[signals]` table after its `repos` array
+(`task-portfolio --help`); `lib/portfolio.sh` owns the defaults.
+
+### History
+
+Every full (not `--local`) `--portfolio` run writes
+`${TASK_FORCE_HOME}/portfolios/<name>/history/<YYYY-MM-DD>.json`, the date in
+UTC, replacing that day's file, so the last run of a day wins:
+
+```json
+{"schema": 1, "portfolio": "work", "date": "2026-12-21", "generated_at": "…",
+ "repos": [{"name": "api", "root": "/…/api", "pm_live": true,
+            "counts": {"in_flight": 2, "next": 4, "merged_24h": 1, "merged_7d": 5,
+                       "stale_prs": 0, "idle_workers": 0, "open_after_merge": 0, "stale_queue": 0},
+            "signals": [ … ]}]}
+```
+
+A repo's `delivery.trend` is matched by `root` in the oldest day file dated
+within the last 7 days, before today. `--local` reads the history but never
+writes it. Nothing prunes old days.
+
 ### `handoff`
 
 The note a PM leaves for the next one (#301), written with
@@ -280,6 +341,30 @@ oldest news goes first and the signals never do. The handoff note follows under
 a `[handoff]` line that gives its agent, role and age, itself at most 20 lines.
 Every word is a snapshot field (`lib/monitor-digest.jq`).
 
+## The portfolio digest
+
+`--portfolio <name> --brief` prints the whole portfolio as text (#412): the
+director's starting picture (epic #410), and readable by a human as is. A
+header names the portfolio, the mode and the thresholds. Then, per repo:
+
+```
+== api (claude-gh) ==
+PM: live (idle, heard from 5m ago)
+Work: 2 in flight · 4 next (PM queue) · merged 1 in 24h, 5 in 7d
+⚠ in review over 3d: PR #41 (4d)
+⚠ queued over 7d, never dispatched: #7 (9d)
+Trend since 2026-12-14: merged 7d: 5 → 1 · stale PRs: 0 → 1
+Handoff (pm-api, claude, written 2h ago):
+  …
+```
+
+`Signals: none.` stands in for a repo with no signal, and the trend lists only
+the counts that changed (`no change.` when none did); there is no trend line
+without a history day to compare with. Each repo's block is at most 10 lines,
+its handoff note at most 6 (the last saying how many lines were cut and where
+the rest is), and the whole digest at most 200, so a ten-repo portfolio fits.
+Every word is a snapshot field (`lib/portfolio-digest.jq`).
+
 ## The cache
 
 Everything the forge said is kept in `${TASK_FORCE_HOME}/monitor/<name>/`:
@@ -288,6 +373,8 @@ Everything the forge said is kept in `${TASK_FORCE_HOME}/monitor/<name>/`:
   ref, and the Todo fallback. A full run replaces only the parts the forge
   answered.
 - `prs/<N>.json`: one per merged PR.
+- `forge.json`'s `open_numbers`: the tracker's open items, asked only by a
+  `--portfolio` run, for `merged-issue-open`.
 
 `--local` reads these files and writes nothing. It never calls `gh`: the
 collector shadows `gh` with a function that fails, so every forge read takes its
@@ -295,7 +382,7 @@ cache path.
 
 ## Tracker hooks
 
-Per-tracker behaviour is three hooks in `lib/trackers/`, with `_default.sh`
+Per-tracker behaviour is four hooks in `lib/trackers/`, with `_default.sh`
 bodies. `tests/loadout_modules.bats` checks that every hook resolves for every
 loadout.
 
@@ -304,6 +391,7 @@ loadout.
 | `aw_tracker_item_describe <ref> <slug> <root>` | `ref · slug` | gh (`gh issue view`), local (the task file), jira (a browse URL shortened to its key) |
 | `aw_tracker_pr_item <head> <body>` | the `task/<slug>` head branch | gh (`Closes #N` first), jira (the key in upper case) |
 | `aw_tracker_next_fallback <root> <doc> <limit>` | nothing | gh (project items, one paginated GraphQL query), local (`tasks/`) |
+| `aw_tracker_open_numbers <root>` | `null`: cannot say | gh (`gh issue list --state open`, numbers) |
 
 A hook that reaches the forge returns non-zero when the forge does not answer.
 That is how the collector tells "nothing to show" from "could not ask". On the

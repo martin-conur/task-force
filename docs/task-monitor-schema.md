@@ -11,7 +11,7 @@ worktree sidecars, the tracker, and the forge (`gh`). Nothing is written or
 summarised by a model.
 
 ```
-task-monitor-snapshot [--json | --brief] [--all] [--local] [--repo DIR]
+task-monitor-snapshot [--json | --brief] [--all | --portfolio NAME] [--local] [--repo DIR]
 ```
 
 | flag | effect |
@@ -19,11 +19,12 @@ task-monitor-snapshot [--json | --brief] [--all] [--local] [--repo DIR]
 | `--json` | the output format: this document. It is the default, and the flag is accepted for clarity |
 | `--brief` | the board digest instead of JSON: the repo as at most 40 lines of text, then its handoff note (see [The board digest](#the-board-digest)). One repo only, so not with `--all` |
 | `--all` | every repo a radio session file names (`REPO=`, resolved to its main checkout), plus the current one |
+| `--portfolio NAME` | the repos of portfolio `NAME` ([`task-portfolio`](shell-commands.md#task-portfolio)), resolved to their main checkouts, and nothing else: not the current repo, not other repos radio knows. A member no session names yet is still described, with a `pm` whose `state` is `null`. Not with `--all`, `--brief` or `--repo`; an empty portfolio is `"repos": []` |
 | `--local` | no forge calls. Reads disk only and merges with the last full run's cache |
 | `--repo DIR` | describe the repo containing `DIR` instead of `$PWD` |
 
-It exits non-zero only on bad arguments, outside a repo without `--all`, or when
-every repo failed. A failure in one repo leaves that repo out and says so on
+It exits non-zero only on bad arguments, an unknown or unreadable portfolio,
+outside a repo without `--all` or `--portfolio`, or when every repo failed. A failure in one repo leaves that repo out and says so on
 stderr. The front end keeps its last good snapshot on a non-zero exit.
 
 ## Compatibility

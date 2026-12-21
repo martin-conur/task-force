@@ -636,6 +636,7 @@ With task-force a ticket takes minutes, and a session runs ten or more of them, 
 ```bash
 task-monitor-snapshot --json            # this repo
 task-monitor-snapshot --all             # every repo radio knows about, one entry each
+task-monitor-snapshot --portfolio work  # only portfolio work's repos, each one even before it has a PM
 task-monitor-snapshot --local           # disk only: no forge calls, merged with the last full run
 task-monitor-snapshot --local --brief   # the same board as at most 40 lines of text: what a fresh PM start prints
 ```
@@ -683,9 +684,24 @@ It lives at `$TASK_FORCE_HOME/monitor/<repo>/handoff.md`, with the time, the PM 
 
 **One live PM per repo.** `task-pm` refuses while the repo's PM session is live in another tab, meaning a session file with a heartbeat under an hour old (`radio orphans` does not list it) whose tab is not the one `task-pm` runs in (resolved from `$ZELLIJ_PANE_ID`, not from focus, #358). The refusal names the agent radio recorded for it and says to close that PM first; `--force` overrides. Otherwise a claude PM and a kiro PM would split one inbox's wakes. A session that is live in *this* tab is let through, because that is the handoff itself: kiro has no exit hook, so a kiro PM quit a moment ago still looks live. Whenever `task-pm` goes ahead over an earlier session file, stale, in this tab or forced, it retires that file first (`radio unregister --manual`), so the new PM's register counts as a fresh start and prints the backlog and the digest. The inbox and the sidecars are left alone.
 
+### `task-portfolio` — named sets of repos
+
+Running several unrelated projects at once, a work set and a personal one say, `task-portfolio` names each set so the board can show one at a time (#411, phase 1 of the director epic #410):
+
+```bash
+task-portfolio add work ~/gits/api ~/gits/web       # create or extend
+task-portfolio add personal "~/gits/personal/*"     # a glob, resolved each time it is read
+task-portfolio show work                            # entries, their repos and loadouts, missing paths
+task-portfolio list
+task-portfolio rm work ~/gits/web                   # an entry; with no entry, the whole portfolio
+task-monitor --portfolio work                       # the overview, that portfolio only
+```
+
+A portfolio lives outside every repo, in `$TASK_FORCE_HOME/portfolios/<name>.toml`. Entries resolve to each repo's main checkout when read, so a worktree path names its repo and a glob picks up a repo cloned later; a glob skips anything that is not a repo, and `show` flags paths that are missing. A repo may be in several portfolios. Unlike `--all`, `--portfolio` lists every member, including one that has no PM yet. Details in [`docs/shell-commands.md`](docs/shell-commands.md#task-portfolio).
+
 ## `task-monitor` — the board, live
 
-`task-monitor` is the terminal front end over that JSON (Rust + ratatui, in [`monitor/`](monitor/)). Inside a repo it opens on that repo's view; outside one, or with `--all`, on the overview of every repo radio knows about.
+`task-monitor` is the terminal front end over that JSON (Rust + ratatui, in [`monitor/`](monitor/)). Inside a repo it opens on that repo's view; outside one, or with `--all`, on the overview of every repo radio knows about. With `--portfolio <name>` the overview holds only that [portfolio](#task-portfolio--named-sets-of-repos)'s repos.
 
 ```
  task-force · PM claude · ✉ 1 unread                         12:04 · live

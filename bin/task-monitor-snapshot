@@ -48,10 +48,12 @@ source "$AW_ROOT/lib/repo-name.sh"
 source "$AW_ROOT/lib/tracker-settings.sh"
 # shellcheck source=lib/monitor-text.sh
 source "$AW_ROOT/lib/monitor-text.sh"
+# shellcheck source=lib/portfolio.sh
+source "$AW_ROOT/lib/portfolio.sh"
 
 usage() {
   cat <<'EOF'
-Usage: task-monitor-snapshot [--json | --brief] [--all] [--local] [--repo DIR]
+Usage: task-monitor-snapshot [--json | --brief] [--all | --portfolio NAME] [--local] [--repo DIR]
 
 Print one JSON document (schema 1) describing a repo's in-flight, next and done
 work and its attention signals. See docs/task-monitor-schema.md.
@@ -61,6 +63,10 @@ work and its attention signals. See docs/task-monitor-schema.md.
                then the previous PM's handoff note. What a fresh PM start
                prints (#301); it describes one repo, so not with --all
   --all        every repo radio knows about (session files' REPO=), plus this one
+  --portfolio NAME
+               like --all, but only the repos of portfolio NAME (task-portfolio),
+               and every one of them: a member no radio session names yet is
+               described too, with no PM. This repo is not added
   --local      no forge calls: read disk only and merge with the last full run
   --repo DIR   describe the repo containing DIR instead of $PWD
 
@@ -88,6 +94,7 @@ EOF
 }
 
 ALL=0
+PORTFOLIO=""
 LOCAL_ONLY=0
 BRIEF=0
 REPO_ARG=""
@@ -96,6 +103,9 @@ while [[ $# -gt 0 ]]; do
     --json)  BRIEF=0; shift ;;
     --brief) BRIEF=1; shift ;;
     --all)   ALL=1; shift ;;
+    --portfolio)
+      [[ $# -ge 2 && -n "$2" ]] || { echo "Error: --portfolio requires a name" >&2; exit 2; }
+      PORTFOLIO="$2"; shift 2 ;;
     --local) LOCAL_ONLY=1; shift ;;
     --repo)
       [[ $# -ge 2 ]] || { echo "Error: --repo requires a value" >&2; exit 2; }
@@ -106,6 +116,11 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "$BRIEF" == 1 && "$ALL" == 1 ]] && { echo "Error: --brief describes one repo; it does not take --all" >&2; exit 2; }
+if [[ -n "$PORTFOLIO" ]]; then
+  [[ "$BRIEF" == 1 ]] && { echo "Error: --brief describes one repo; it does not take --portfolio" >&2; exit 2; }
+  [[ "$ALL" == 1 ]] && { echo "Error: --all and --portfolio are exclusive" >&2; exit 2; }
+  [[ -n "$REPO_ARG" ]] && { echo "Error: --repo and --portfolio are exclusive" >&2; exit 2; }
+fi
 
 command -v jq >/dev/null 2>&1 || { echo "Error: jq is required" >&2; exit 1; }
 
@@ -221,8 +236,14 @@ _messages_ndjson() {
 # The repos to describe: this one (or --repo's), and with --all every repo a
 # session file names. A worker's REPO= is its worktree, so each is resolved to
 # its main root; a worktree that is gone resolves to nothing and is skipped.
+# With --portfolio, the portfolio's repos and nothing else: lib/portfolio.sh
+# resolves them, so a member with no radio session is still one.
 _repo_roots() {
   local here="" f r
+  if [[ -n "$PORTFOLIO" ]]; then
+    aw_portfolio_repos "$PORTFOLIO"
+    return
+  fi
   if [[ -n "$REPO_ARG" ]]; then
     [[ -d "$REPO_ARG" ]] || { echo "Error: --repo '$REPO_ARG' is not a directory" >&2; return 1; }
     here=$(aw_main_repo_root "$REPO_ARG") || { echo "Error: --repo '$REPO_ARG' is not in a git repo" >&2; return 1; }

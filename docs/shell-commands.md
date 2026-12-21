@@ -503,6 +503,7 @@ or summarise any of it.
 ```bash
 task-monitor-snapshot --json            # this repo
 task-monitor-snapshot --all             # every repo radio knows about
+task-monitor-snapshot --portfolio work  # only portfolio work's repos (task-portfolio, below)
 task-monitor-snapshot --local           # no forge calls: disk + the last full run's cache
 ```
 
@@ -542,6 +543,9 @@ task-force logic: every value is a snapshot field. A loadout's
 `install.sh` builds and links it when `cargo` is on PATH, and skips it with one
 line when not (#277). Its Next section is the queue the
 PM writes with `task-monitor-queue`, below, else the tracker's backlog.
+`--portfolio <name>` opens on an overview of that portfolio's repos instead of
+every repo (#411): each member is listed, one with no PM yet included, and the
+header reads `portfolio <name>`.
 
 ## task-monitor-queue
 
@@ -574,6 +578,52 @@ anything to find it, and leaves `--title` off when it knows none. It follows
 `--title <ref>=`. The board uses it only where the tracker has no real title,
 so gh and local keep their own. With none, a Notion page reads
 `notion:…589b5b1c` and a Jira browse URL its key; `o` still opens the URL.
+
+## task-portfolio
+
+`task-portfolio` — named sets of repos, for watching unrelated projects
+together (#411, epic #410)
+
+Someone running several unrelated projects (a work set and a personal one)
+groups them into portfolios, and `task-monitor --portfolio <name>` /
+`task-monitor-snapshot --portfolio <name>` show only that set. It is phase 1 of
+the director epic: the director reads the same files.
+
+```bash
+task-portfolio add work ~/gits/api ~/gits/web     # create or extend
+task-portfolio add personal "~/gits/personal/*"   # a glob, quoted so it is stored as one
+task-portfolio show work                          # entries, their repos and loadouts
+task-portfolio list                               # every portfolio, with repo counts
+task-portfolio rm work ~/gits/web                 # drop an entry
+task-portfolio rm work                            # drop the portfolio
+```
+
+Each portfolio is `$TASK_FORCE_HOME/portfolios/<name>.toml` (default
+`~/.task-force/portfolios/`), outside every repo: one `repos = [...]` array of
+absolute paths and globs, `~` allowed. A relative path given to `add` is made
+absolute. Names are radio's role charset (`[a-z0-9-]`), since the director of
+portfolio `work` will be `director-work`.
+
+Entries are resolved when read, not when added, so a glob picks up a repo
+cloned later. `lib/portfolio.sh` is the one resolver, sourced by
+`task-portfolio` and `task-monitor-snapshot`:
+
+- A path inside a git repo stands for the repo's **main checkout**, through
+  `lib/repo-name.sh`'s common-dir logic, so a linked worktree's path names its
+  repo. Paths come out physical (symlinks resolved), so one repo is one path
+  however it was named.
+- A glob keeps only matches that are the top of a git worktree. A plain
+  directory, or a directory inside a repo, is skipped silently.
+- A path that does not exist, or a glob that matches nothing, is `missing` in
+  `show`; an existing path in no repo is `not a git repo`. Neither is an error,
+  and neither reaches the snapshot.
+- A repo may be in several portfolios, or named twice in one; it is listed
+  once.
+
+`show` gives each repo's loadout as detection would pick it, or
+`not initialized` where task-init has not run. In the snapshot a member with
+no radio session is described like any repo, with a `pm` whose `state` is
+`null`.
 
 ## Handing the PM off (task-pm, task-monitor-queue handoff)
 

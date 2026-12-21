@@ -120,6 +120,8 @@ pub struct Collector {
     /// Arguments that go before the mode flags. Empty outside tests, which
     /// run their scripts as `/bin/sh <script>` (#283).
     pub lead: Vec<PathBuf>,
+    /// `--portfolio <name>` in place of `--all`: only that portfolio's repos.
+    pub portfolio: Option<String>,
 }
 
 /// `bin/<name>` of the checkout this binary was built in, else `<name>` for
@@ -139,21 +141,24 @@ pub fn checkout_bin(name: &str) -> PathBuf {
 impl Collector {
     /// `$TASK_MONITOR_SNAPSHOT`, else the `bin/task-monitor-snapshot` of the
     /// checkout this binary was built in, else whichever is on PATH.
-    pub fn locate() -> Self {
-        if let Some(p) = std::env::var_os("TASK_MONITOR_SNAPSHOT").filter(|p| !p.is_empty()) {
-            return Collector {
-                program: p.into(),
-                lead: Vec::new(),
-            };
-        }
+    pub fn locate(portfolio: Option<String>) -> Self {
+        let program = std::env::var_os("TASK_MONITOR_SNAPSHOT")
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| checkout_bin("task-monitor-snapshot"));
         Collector {
-            program: checkout_bin("task-monitor-snapshot"),
+            program,
             lead: Vec::new(),
+            portfolio,
         }
     }
 
-    pub fn args(mode: Mode) -> Vec<&'static str> {
-        let mut args = vec!["--json", "--all"];
+    pub fn args(&self, mode: Mode) -> Vec<&str> {
+        let mut args = vec!["--json"];
+        match &self.portfolio {
+            Some(name) => args.extend(["--portfolio", name.as_str()]),
+            None => args.push("--all"),
+        }
         if mode == Mode::Local {
             args.push("--local");
         }
@@ -170,7 +175,7 @@ impl Collector {
             .unwrap_or_default();
         let mut child = Command::new(&self.program)
             .args(&self.lead)
-            .args(Self::args(mode))
+            .args(self.args(mode))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -511,6 +516,7 @@ mod tests {
         Collector {
             program: "/bin/sh".into(),
             lead: vec![p],
+            portfolio: None,
         }
     }
 
@@ -540,6 +546,29 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(d.join("args")).unwrap().trim(),
             "--json --all"
+        );
+    }
+
+    #[test]
+    fn a_portfolio_replaces_all_in_the_collector_flags() {
+        let d = tmpdir("portfolio");
+        let mut c = script(
+            &d,
+            &format!(
+                "echo \"$@\" > {}/args; echo '{{\"schema\":1,\"repos\":[]}}'",
+                d.display()
+            ),
+        );
+        c.portfolio = Some("work".into());
+        c.run(Mode::Local, Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(d.join("args")).unwrap().trim(),
+            "--json --portfolio work --local"
+        );
+        c.run(Mode::Full, Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(d.join("args")).unwrap().trim(),
+            "--json --portfolio work"
         );
     }
 

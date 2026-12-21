@@ -190,6 +190,8 @@ pub struct App {
     /// The expanded item's scroll offset, when one is expanded.
     pub detail: Option<u16>,
     pub flash: Option<(DateTime<Utc>, String)>,
+    /// `--portfolio <name>`: the overview is that portfolio, not all repos.
+    pub portfolio: Option<String>,
 }
 
 impl App {
@@ -214,6 +216,7 @@ impl App {
             needs_you: false,
             detail: None,
             flash: None,
+            portfolio: None,
         }
     }
 

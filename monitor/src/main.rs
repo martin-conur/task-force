@@ -22,13 +22,16 @@ use app::{Action, App, Key, Offer};
 use refresh::{Collector, Mode, Scheduler, Watcher};
 
 const USAGE: &str = "\
-Usage: task-monitor [--all] [--poll SECS]
+Usage: task-monitor [--all | --portfolio NAME] [--poll SECS]
 
 A real-time view of task-force work: the repo view (in flight, next, done) and
 the all-repos overview, which lists each repo's PM, workers and reviewers under
 its attention light and marks the agent that needs you with `← you`.
 
   --all         open on the all-repos overview (the default outside a repo)
+  --portfolio NAME
+                only the repos of portfolio NAME (task-portfolio), each one
+                listed even before it has a PM; opens on the overview
   --poll SECS   how often to ask the forge for PR and CI state (30-600, default 45)
   -h, --help    this help
   -V, --version the version
@@ -61,18 +64,27 @@ Background and history: docs/shell-commands.md in the task-force repo.
 
 struct Args {
     all: bool,
+    portfolio: Option<String>,
     poll: Duration,
 }
 
 fn parse_args() -> Result<Args, String> {
     let mut args = Args {
         all: false,
+        portfolio: None,
         poll: refresh::DEFAULT_POLL,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
             "--all" => args.all = true,
+            "--portfolio" => {
+                let v = it
+                    .next()
+                    .filter(|v| !v.is_empty())
+                    .ok_or("--portfolio needs a name")?;
+                args.portfolio = Some(v);
+            }
             "--poll" => {
                 let v = it.next().ok_or("--poll needs a number of seconds")?;
                 let secs: u64 = v
@@ -93,6 +105,9 @@ fn parse_args() -> Result<Args, String> {
             }
             other => return Err(format!("unknown argument: {other}")),
         }
+    }
+    if args.all && args.portfolio.is_some() {
+        return Err("--all and --portfolio are exclusive".into());
     }
     Ok(args)
 }
@@ -150,8 +165,11 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let collector = Collector::locate();
-    let mut app = App::new(!args.all && in_repo());
+    let collector = Collector::locate(args.portfolio.clone());
+    // A portfolio need not hold the repo we started in, so it opens on the
+    // overview as --all does.
+    let mut app = App::new(!args.all && args.portfolio.is_none() && in_repo());
+    app.portfolio = args.portfolio.clone();
 
     let (tx, rx) = mpsc::channel::<Msg>();
     let (fs_tx, fs_rx) = mpsc::channel::<()>();

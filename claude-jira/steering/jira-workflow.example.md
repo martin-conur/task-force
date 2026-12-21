@@ -69,6 +69,7 @@ One line per command. Each command's `--help` is its reference, and
 - `ci-guard` — the commit-msg hook that refuses CI-skip markers
 - `task-monitor` / `task-monitor-snapshot` — the board, live / as JSON
 - `task-monitor-queue [set|add|rm|clear|handoff]` — the PM's Next queue and handoff note
+- `task-portfolio [list|show|add|rm]` — named sets of repos; `task-monitor --portfolio <name>` shows one
 - `task-watch [--once]` — poll Jira for labelled bugs, claim each once, radio the PM `ticket-filed`
 - `task-merge-gate <pr> <JIRA-KEY> [--no-comment]` — may the PM merge an auto ticket's PR? The PM obeys its first word
 

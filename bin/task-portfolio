@@ -1,0 +1,242 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# task-portfolio — named sets of repos (#411, epic #410 phase 1).
+#
+# A portfolio is a list of repo paths and globs kept outside every repo, in
+# ${TASK_FORCE_HOME:-~/.task-force}/portfolios/<name>.toml. task-monitor and
+# task-monitor-snapshot take `--portfolio <name>` to show only its repos, and
+# the director of #410 will read the same files. This command owns the file's
+# format; lib/portfolio.sh reads and resolves it, and is the one place that
+# does, so every reader agrees on what a portfolio holds.
+#
+# Entries are stored as given (a relative path made absolute), and resolved at
+# read time: see lib/portfolio.sh for the rules.
+#
+# Must run on /bin/bash 3.2: no associative arrays, no mapfile.
+
+# Resolve own path through symlinks -> AW_ROOT.
+src="${BASH_SOURCE[0]}"
+while [ -L "$src" ]; do
+  dir=$(cd -P "$(dirname "$src")" && pwd)
+  src=$(readlink "$src")
+  [[ $src != /* ]] && src="$dir/$src"
+done
+BIN_DIR=$(cd -P "$(dirname "$src")" && pwd)
+AW_ROOT=$(dirname "$BIN_DIR")
+
+# shellcheck source=lib/portfolio.sh
+source "$AW_ROOT/lib/portfolio.sh"
+# shellcheck source=lib/detect-impl.sh
+source "$AW_ROOT/lib/detect-impl.sh"
+
+usage() {
+  cat <<'EOF'
+Usage: task-portfolio list
+       task-portfolio show <name>
+       task-portfolio add <name> <repo-path-or-glob>...
+       task-portfolio rm <name> [<repo-path-or-glob>...]
+
+A portfolio is a named set of repos (work, personal, all), for watching
+several unrelated projects together: `task-monitor --portfolio <name>` and
+`task-monitor-snapshot --portfolio <name>` show only its repos.
+
+  list   every portfolio, with how many repos it resolves to
+  show   a portfolio's entries and what each resolves to: the repo's main
+         checkout and its loadout (`not initialized` when task-init has not
+         run there), or `missing` / `not a git repo`
+  add    add entries, creating the portfolio if it does not exist. An entry
+         is a path or a glob (quote it, so the shell leaves it to
+         task-portfolio: "~/gits/personal/*"). A relative path is made
+         absolute; an entry already there is left alone
+  rm     with entries, remove them (as written in `show`); with none, remove
+         the portfolio
+
+Entries resolve when read, not when added, so a glob picks up a repo cloned
+later. A path inside a git repo, a linked worktree included, stands for that
+repo's main checkout. A glob keeps only the repos it matches: a plain
+directory, or a directory inside a repo, is skipped. A repo may be in several
+portfolios.
+
+Names are lowercase letters, digits and dashes. The files are
+${TASK_FORCE_HOME:-~/.task-force}/portfolios/<name>.toml:
+
+  repos = [
+    "/Users/me/gits/api",
+    "~/gits/personal/*",
+  ]
+
+Background and history: docs/shell-commands.md in the task-force repo.
+EOF
+  exit "${1:-0}"
+}
+
+die() { echo "Error: $*" >&2; exit 1; }
+
+_need_name() {
+  [[ -n "${1:-}" ]] || { echo "Error: a portfolio name is required" >&2; usage 2 >&2; }
+  aw_portfolio_valid_name "$1" || die "'$1' is not a portfolio name: lowercase letters, digits and dashes, starting with a letter or digit"
+}
+
+# An entry as stored: `~` forms and absolute paths as given, a relative path
+# made absolute against $PWD. A trailing slash is dropped, so `a/` and `a` are
+# one entry.
+_normalize() {
+  local e="$1"
+  while [[ "$e" == */ && "$e" != / ]]; do e="${e%/}"; done
+  # shellcheck disable=SC2088  # a literal ~, kept for read time to expand
+  case "$e" in
+    /*|"~"|"~/"*) ;;
+    ./*) e="$PWD/${e#./}" ;;
+    .) e="$PWD" ;;
+    *) e="$PWD/$e" ;;
+  esac
+  printf '%s' "$e"
+}
+
+# Write <name>'s file from the entries on stdin, one per line. Atomic, so a
+# reader never sees half a file.
+_write() {
+  local f tmp entry
+  f=$(aw_portfolio_file "$1")
+  mkdir -p "$(dirname "$f")"
+  tmp="$f.tmp.$$"
+  {
+    printf '# task-portfolio %s: repo paths and globs, resolved when read.\n' "$1"
+    printf '# Written by task-portfolio add / rm; hand edits are kept as entries.\n'
+    printf 'repos = [\n'
+    while IFS= read -r entry; do
+      [[ -n "$entry" ]] || continue
+      entry=${entry//\\/\\\\}
+      entry=${entry//\"/\\\"}
+      printf '  "%s",\n' "$entry"
+    done
+    printf ']\n'
+  } > "$tmp"
+  mv -f "$tmp" "$f"
+}
+
+_count_repos() {
+  local repos
+  repos=$(aw_portfolio_repos "$1") || return 1
+  if [[ -z "$repos" ]]; then echo 0; else printf '%s\n' "$repos" | wc -l | tr -d ' '; fi
+}
+
+cmd_list() {
+  local names name n entries e
+  names=$(aw_portfolio_names)
+  if [[ -z "$names" ]]; then
+    echo "no portfolios (task-portfolio add <name> <repo>...)"
+    return 0
+  fi
+  while IFS= read -r name; do
+    if entries=$(aw_portfolio_entries "$name" 2>/dev/null) && n=$(_count_repos "$name" 2>/dev/null); then
+      e=0; [[ -n "$entries" ]] && e=$(printf '%s\n' "$entries" | wc -l | tr -d ' ')
+      printf '%-16s %s repo%s, %s entr%s\n' "$name" "$n" "$([[ "$n" == 1 ]] || echo s)" \
+        "$e" "$([[ "$e" == 1 ]] && echo y || echo ies)"
+    else
+      printf '%-16s unreadable: task-portfolio show %s\n' "$name" "$name"
+    fi
+  done <<<"$names"
+}
+
+# The loadout of the repo at <root>, or `not initialized`.
+_loadout_of() {
+  local impl
+  if impl=$(aw_resolve_impl_in "$1" 2>/dev/null) && [[ -n "$impl" ]]; then
+    printf '%s' "$impl"
+  else
+    printf 'not initialized'
+  fi
+}
+
+cmd_show() {
+  _need_name "${1:-}"
+  local name="$1" entries entry status path
+  entries=$(aw_portfolio_entries "$name") || exit 1
+  printf '%s  (%s)\n' "$name" "$(aw_portfolio_file "$name")"
+  if [[ -z "$entries" ]]; then
+    echo "  no entries (task-portfolio add $name <repo>...)"
+    return 0
+  fi
+  while IFS= read -r entry; do
+    [[ -n "$entry" ]] || continue
+    printf '  %s\n' "$entry"
+    while IFS=$'\t' read -r status path; do
+      case "$status" in
+        repo)       printf '    %s  %s\n' "$path" "$(_loadout_of "$path")" ;;
+        missing)    printf '    %s  missing\n' "$path" ;;
+        not-a-repo) printf '    %s  not a git repo\n' "$path" ;;
+      esac
+    done < <(aw_portfolio_resolve_entry "$entry")
+  done <<<"$entries"
+}
+
+cmd_add() {
+  _need_name "${1:-}"
+  local name="$1" entries="" entry e added=0 status path
+  shift
+  [[ $# -gt 0 ]] || die "add needs at least one repo path or glob"
+  if [[ -f "$(aw_portfolio_file "$name")" ]]; then
+    entries=$(aw_portfolio_entries "$name") || exit 1
+  fi
+  for e in "$@"; do
+    [[ -n "$e" ]] || die "an empty entry"
+    [[ "$e" != *$'\n'* ]] || die "an entry may not hold a newline"
+    entry=$(_normalize "$e")
+    if printf '%s\n' "$entries" | grep -Fxq -- "$entry"; then
+      echo "$name: already has $entry"
+      continue
+    fi
+    entries+="${entries:+$'\n'}$entry"
+    added=$((added + 1))
+    # Say what it resolves to now, so a typo shows at once. It is stored
+    # either way: resolution happens at read time.
+    while IFS=$'\t' read -r status path; do
+      case "$status" in
+        repo)       echo "$name: added $entry -> $path" ;;
+        missing)    echo "$name: added $entry (missing for now)" ;;
+        not-a-repo) echo "$name: added $entry (not a git repo)" ;;
+      esac
+    done < <(aw_portfolio_resolve_entry "$entry")
+  done
+  if [[ "$added" -gt 0 || ! -f "$(aw_portfolio_file "$name")" ]]; then
+    printf '%s\n' "$entries" | _write "$name"
+  fi
+}
+
+cmd_rm() {
+  _need_name "${1:-}"
+  local name="$1" f entries keep e entry hit
+  shift
+  f=$(aw_portfolio_file "$name")
+  [[ -f "$f" ]] || die "no portfolio '$name' (task-portfolio list)"
+  if [[ $# -eq 0 ]]; then
+    rm -f "$f"
+    echo "removed portfolio $name"
+    return 0
+  fi
+  entries=$(aw_portfolio_entries "$name") || exit 1
+  for e in "$@"; do
+    hit=""
+    # Match the entry as written in `show`, or as `add` would have stored it.
+    for entry in "$e" "$(_normalize "$e")"; do
+      if printf '%s\n' "$entries" | grep -Fxq -- "$entry"; then hit="$entry"; break; fi
+    done
+    [[ -n "$hit" ]] || die "$name has no entry $e (task-portfolio show $name lists them)"
+    keep=$(printf '%s\n' "$entries" | grep -Fxv -- "$hit" || true)
+    entries="$keep"
+    echo "$name: removed $hit"
+  done
+  printf '%s\n' "$entries" | _write "$name"
+}
+
+case "${1:-}" in
+  list) shift; [[ $# -eq 0 ]] || die "list takes no arguments"; cmd_list ;;
+  show) shift; [[ $# -le 1 ]] || die "show takes one name"; cmd_show "$@" ;;
+  add)  shift; cmd_add "$@" ;;
+  rm)   shift; cmd_rm "$@" ;;
+  -h|--help) usage 0 ;;
+  "") usage 2 >&2 ;;
+  *) echo "Error: unknown subcommand: $1" >&2; usage 2 >&2 ;;
+esac

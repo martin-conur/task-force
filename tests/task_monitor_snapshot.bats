@@ -55,6 +55,7 @@ STUB
 
 teardown() {
   rm -rf "$GH_FIX" "${OTHER_REPO:-}" "${OTHER_REPO:+$OTHER_REPO-worktrees}"
+  rm -rf "${THIRD_REPO:-}"
   teardown_all
 }
 
@@ -1042,6 +1043,85 @@ SHIM
   assert_equal "$(jq -r '[.repos[] | type] | join(" ")' <<<"$output")" object
   assert_equal "$(jq -r '[.repos[].name] | join(" ")' <<<"$output")" "$NAME"
   assert [ -n "$(grep -E "skipped .*$(basename "$OTHER_REPO"): its snapshot failed" <<<"$stderr")" ]
+}
+
+# ----- --portfolio (#411) -------------------------------------------------------
+
+# mkother <var>: a scratch repo with one commit, its path in <var> and its
+# sanitized name in <var>_NAME. teardown removes OTHER_REPO and THIRD_REPO.
+mkother() {
+  local d; d=$(mktemp -d)
+  git -C "$d" init -q -b main
+  git -C "$d" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+  printf -v "$1" '%s' "$d"
+  printf -v "$1_NAME" '%s' "$(basename "$d" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9-]//g')"
+}
+
+# portfolio <name> <entry>...: written through task-portfolio, as a user would.
+portfolio() {
+  /bin/bash "$REPO_ROOT_REAL/bin/task-portfolio" add "$@" >/dev/null
+}
+
+@test "--portfolio: only the portfolio's repos, not this one, and not other repos radio knows" {
+  mkother OTHER_REPO
+  mkother THIRD_REPO
+  session "pm-$NAME" idle
+  printf 'ROLE=pm-%s\nREPO=%s\nREPO_NAME=%s\nSTATE=idle\nLAST_HEARTBEAT=%s\n' "$THIRD_REPO_NAME" "$THIRD_REPO" "$THIRD_REPO_NAME" "$(ago 60)" \
+    > "$SESS/pm-$THIRD_REPO_NAME.info"
+  portfolio work "$OTHER_REPO"
+  snap --all
+  assert_equal "$(jq -r '[.repos[].name] | sort | join(" ")' <<<"$output")" \
+    "$(printf '%s\n' "$NAME" "$THIRD_REPO_NAME" | sort | paste -sd ' ' -)"
+  snap --portfolio work
+  assert_success
+  assert_equal "$(jq -r '[.repos[].name] | join(" ")' <<<"$output")" "$OTHER_REPO_NAME"
+}
+
+@test "--portfolio: a member with no radio session is listed, with no PM; a member with one has its PM" {
+  mkother OTHER_REPO
+  session "pm-$NAME" idle
+  # Through a worktree of this repo, which resolves to its main checkout.
+  git -C "$MAIN_REPO" worktree add -q "$WORKTREE_BASE/w" -b task/w
+  portfolio work "$WORKTREE_BASE/w" "$OTHER_REPO"
+  snap --portfolio work --local
+  assert_success
+  assert_equal "$(jq -r '[.repos[].name] | join(" ")' <<<"$output")" "$NAME $OTHER_REPO_NAME"
+  assert_equal "$(jq -r --arg n "$NAME" '.repos[] | select(.name == $n) | .pm.state' <<<"$output")" idle
+  assert_equal "$(jq -r --arg n "$OTHER_REPO_NAME" '.repos[] | select(.name == $n) | .pm.state' <<<"$output")" null
+  assert_equal "$(jq -r --arg n "$OTHER_REPO_NAME" '.repos[] | select(.name == $n) | .attention.active' <<<"$output")" false
+}
+
+@test "--portfolio: a repo in two portfolios is in both snapshots" {
+  mkother OTHER_REPO
+  portfolio work "$MAIN_REPO" "$OTHER_REPO"
+  portfolio personal "$OTHER_REPO"
+  snap --portfolio work --local
+  assert_equal "$(jq -r '[.repos[].name] | join(" ")' <<<"$output")" "$NAME $OTHER_REPO_NAME"
+  snap --portfolio personal --local
+  assert_equal "$(jq -r '[.repos[].name] | join(" ")' <<<"$output")" "$OTHER_REPO_NAME"
+}
+
+@test "--portfolio: an empty portfolio is an empty board; an unknown one is an error" {
+  mkdir -p "$TASK_FORCE_HOME/portfolios"
+  printf 'repos = []\n' > "$TASK_FORCE_HOME/portfolios/empty.toml"
+  snap --portfolio empty --local
+  assert_success
+  assert_equal "$(jq -c .repos <<<"$output")" "[]"
+  snap --portfolio nope
+  assert_failure
+  assert_output --partial "no portfolio 'nope'"
+}
+
+@test "--portfolio refuses --all, --brief and --repo, and needs a name" {
+  portfolio work "$MAIN_REPO"
+  snap --portfolio work --all
+  assert_equal "$status" 2
+  snap --portfolio work --brief
+  assert_equal "$status" 2
+  snap --portfolio work --repo "$MAIN_REPO"
+  assert_equal "$status" 2
+  snap --portfolio
+  assert_equal "$status" 2
 }
 
 @test "the description cache keeps only refs a run still looks up" {

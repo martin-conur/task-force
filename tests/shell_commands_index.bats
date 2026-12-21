@@ -12,7 +12,7 @@ load helpers/common
 INDEXED=(
   task-work task-done task-recreate-worker task-reviewer task-pm task-config
   task-init task-remove ci-guard task-monitor task-monitor-snapshot
-  task-monitor-queue
+  task-monitor-queue task-portfolio
 )
 
 @test "the Shell Commands section is under 2 KB in every workflow doc" {
@@ -70,7 +70,7 @@ INDEXED=(
   local h
   for h in task-work task-done task-recreate-worker task-config 'task-config profile' \
            'task-init --local-only' 'task-init --set' task-remove ci-guard \
-           task-monitor-snapshot task-monitor task-monitor-queue; do
+           task-monitor-snapshot task-monitor task-monitor-queue task-portfolio; do
     grep -qE "^##+ $h\$" "$SHELL_COMMANDS_DOC" || { echo "no heading for $h"; return 1; }
   done
   grep -qx '## Loadout differences' "$SHELL_COMMANDS_DOC"
@@ -84,7 +84,8 @@ INDEXED=(
   cp "$CLAUDE_GH_TEMPLATE" "$repo/.claude/gh-workflow.md"
   cd "$repo"
   for cmd in task-work task-done task-recreate-worker task-reviewer task-pm \
-             task-config task-remove ci-guard task-monitor-snapshot task-monitor-queue; do
+             task-config task-remove ci-guard task-monitor-snapshot task-monitor-queue \
+             task-portfolio; do
     run "$REPO_ROOT_REAL/bin/$cmd" --help
     [[ "$output" == *"docs/shell-commands.md"* ]] || { echo "$cmd --help: no docs pointer"; echo "$output"; return 1; }
   done

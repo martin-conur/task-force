@@ -39,11 +39,14 @@ pub fn draw(f: &mut Frame, app: &mut App, now: DateTime<Utc>) {
     let (title, keys) = match (&app.view, app.detail.is_some()) {
         (View::Overview, _) => (
             Line::from(Span::styled(
-                if app.needs_you {
-                    " task-monitor · all repos · needs you"
-                } else {
-                    " task-monitor · all repos"
-                },
+                format!(
+                    " task-monitor · {}{}",
+                    app.portfolio
+                        .as_deref()
+                        .map(|p| format!("portfolio {p}"))
+                        .unwrap_or_else(|| "all repos".into()),
+                    if app.needs_you { " · needs you" } else { "" }
+                ),
                 bold(),
             )),
             if app.needs_you {
@@ -1272,6 +1275,25 @@ mod tests {
         assert!(
             a.detail.unwrap() < 40,
             "scrolling stops at the end of the body"
+        );
+    }
+
+    #[test]
+    fn a_portfolio_overview_is_titled_by_the_portfolio() {
+        let mut a = app(MULTI, false);
+        a.portfolio = Some("work".into());
+        let s = render(&mut a, 120, 20);
+        assert!(
+            s[0].starts_with(" task-monitor · portfolio work"),
+            "{}",
+            s[0]
+        );
+        a.needs_you = true;
+        let s = render(&mut a, 120, 20);
+        assert!(
+            s[0].starts_with(" task-monitor · portfolio work · needs you"),
+            "{}",
+            s[0]
         );
     }
 

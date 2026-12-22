@@ -100,7 +100,7 @@ _synced_files() {
   assert_output "feature.txt"
 
   # Logged as well as said.
-  run grep -c "worktree-sync: copied 10 file(s) into .*issue-1 from" "$TASK_FORCE_HOME/radio/log"
+  run grep -c "worktree-sync: copied 11 file(s) into .*issue-1 from" "$TASK_FORCE_HOME/radio/log"
   assert_output "1"
 }
 
@@ -219,7 +219,7 @@ _synced_files() {
   "$JIRA_TASK_INIT" --local-only --site https://acme.atlassian.net --key P --board B </dev/null >/dev/null
   AW_IMPL=claude-jira run "$TASK_WORK" PROJ-1
   assert_success
-  assert_output --partial "Local-only install: copied 8 untracked task-force file(s)"
+  assert_output --partial "Local-only install: copied 9 untracked task-force file(s)"
   refute_output --partial "per-worktree exclude"
   run git -C "$WORKTREE_BASE/proj-1" config --get extensions.worktreeConfig
   assert_output ""

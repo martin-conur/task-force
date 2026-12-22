@@ -10,8 +10,8 @@ use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::app::{pm_needs_you, rows, worker_needs_you, App, OvRow, Row, View};
-use crate::snapshot::{DoneItem, Handoff, InFlight, NextItem, Pm, Repo};
+use crate::app::{director_needs_you, pm_needs_you, rows, worker_needs_you, App, OvRow, Row, View};
+use crate::snapshot::{Director, DoneItem, Handoff, InFlight, NextItem, Pm, Repo};
 
 /// How long a flash message stays in the footer.
 const FLASH_SECS: i64 = 6;
@@ -194,15 +194,19 @@ fn forge_stale_since(app: &App) -> Option<Option<DateTime<Utc>>> {
 fn overview(f: &mut Frame, app: &App, area: Rect) {
     let w = area.width as usize;
     let repos = app.repos();
+    let directors = app.directors();
     let rows = app.overview_rows();
     // The agent column widens to the longest `agent·profile` (#355), so a
     // profiled row keeps every row's columns aligned.
     let agent_w = rows
         .iter()
         .filter_map(|row| {
-            let repo = &repos[row.repo()];
+            if let OvRow::Director(d) = *row {
+                return Some(director_agent(&directors[d]));
+            }
+            let repo = &repos[row.repo()?];
             match *row {
-                OvRow::Repo(_) => None,
+                OvRow::Director(_) | OvRow::Repo(_) => None,
                 OvRow::Pm(_) => Some(pm_agent(repo)),
                 OvRow::Worker(_, j) => Some(worker_agent(repo, &repo.in_flight[j])),
                 OvRow::Reviewer(_, j, k) => Some(reviewer_agent(repo, &repo.in_flight[j], k)),
@@ -220,8 +224,15 @@ fn overview(f: &mut Frame, app: &App, area: Rect) {
     let mut lines = Vec::new();
     for (i, row) in rows.into_iter().enumerate() {
         let selected = i == app.overview_selected;
-        let repo = &repos[row.repo()];
+        let Some(r) = row.repo() else {
+            if let OvRow::Director(d) = row {
+                lines.push(director_line(&directors[d], selected, agent_w, w));
+            }
+            continue;
+        };
+        let repo = &repos[r];
         lines.push(match row {
+            OvRow::Director(_) => unreachable!("in no repo"),
             OvRow::Repo(_) => repo_line(repo, selected, name_w, w),
             OvRow::Pm(_) => pm_line(repo, selected, agent_w, w),
             OvRow::Worker(_, j) => worker_line(repo, &repo.in_flight[j], selected, agent_w, w),
@@ -231,7 +242,7 @@ fn overview(f: &mut Frame, app: &App, area: Rect) {
         });
     }
     if lines.is_empty() {
-        let msg = if app.needs_you && !repos.is_empty() {
+        let msg = if app.needs_you && !(repos.is_empty() && directors.is_empty()) {
             " nothing needs you · ! shows every agent"
         } else {
             " no repos: no radio session names one, and this is not a repo"
@@ -296,6 +307,46 @@ fn pm_agent(repo: &Repo) -> String {
     let pm = &repo.pm;
     let agent = pm.agent.as_deref().or(repo.agent.as_deref()).unwrap_or("?");
     agent_text(agent, pm.profile.as_deref())
+}
+
+fn director_agent(d: &Director) -> String {
+    let s = &d.session;
+    agent_text(s.agent.as_deref().unwrap_or("?"), s.profile.as_deref())
+}
+
+/// A portfolio's director (#413), above the repos: `director  claude  ⏸
+/// idle  portfolio work`. `t` jumps to its tab.
+fn director_line(d: &Director, selected: bool, agent_w: usize, w: usize) -> Line<'static> {
+    let s = &d.session;
+    let state = s.shown_state();
+    let you = director_needs_you(d);
+    let words = if d.stale {
+        // No heartbeat within the hour: most likely gone (a quit kiro
+        // director leaves its session file behind).
+        "stale: gone?"
+    } else if you {
+        "waiting on you"
+    } else {
+        state.unwrap_or("no session")
+    };
+    let portfolio = d.portfolio.as_deref().unwrap_or("?");
+    let title = format!("portfolio {portfolio}");
+    agent_line(
+        selected,
+        "director",
+        &director_agent(d),
+        agent_w,
+        state,
+        words,
+        dim(),
+        if d.stale {
+            Span::styled(title, dim())
+        } else {
+            Span::styled(title, title_style(selected))
+        },
+        you,
+        w,
+    )
 }
 
 fn worker_agent(repo: &Repo, item: &InFlight) -> String {
@@ -1350,6 +1401,41 @@ mod tests {
             .take_while(|l| !l.starts_with('─'))
             .filter(|l| !l.is_empty())
             .collect()
+    }
+
+    #[test]
+    fn a_stale_director_says_so_and_a_directors_only_overview_is_not_empty() {
+        let json = r#"{"schema":1,"repos":[],"directors":[
+            {"role":"director-a","portfolio":"a","state":"awaiting","agent":"kiro","stale":true}]}"#;
+        let mut a = app(json, false);
+        let s = overview_lines(&mut a, 120);
+        assert!(
+            s[0].contains("stale: gone?") && !s[0].contains("← you"),
+            "{s:?}"
+        );
+        a.key(crate::app::Key::Char('!'), now());
+        let s = overview_lines(&mut a, 120);
+        assert!(s[0].contains("nothing needs you"), "{s:?}");
+    }
+
+    #[test]
+    fn overview_shows_directors_above_the_repos() {
+        let mut a = app(&crate::app::tests::with_directors(), false);
+        let s = overview_lines(&mut a, 120);
+        assert!(
+            s[0].contains("director") && s[0].contains("portfolio work"),
+            "{s:?}"
+        );
+        assert!(s[0].contains("idle"), "{s:?}");
+        assert!(
+            s[1].contains("portfolio home") && s[1].contains("kiro·gw"),
+            "{s:?}"
+        );
+        assert!(
+            s[1].contains("waiting on you") && s[1].contains("← you"),
+            "{s:?}"
+        );
+        assert!(s[2].contains("task-force"), "{s:?}");
     }
 
     #[test]

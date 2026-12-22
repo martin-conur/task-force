@@ -12,9 +12,9 @@ echo "Installing claude-local scripts..."
 # lib/trackers/ (and, for task-work, lib/agents/) instead of exec'ing a
 # per-loadout copy (#236, #237);
 # task-board, task-pm, radio, task-config, task-remove,
-# task-recreate-worker, task-monitor-snapshot, task-monitor-queue and
-# task-portfolio are canonical single copies (#170, #219, #220, #230, #238,
-# #273, #275, #411 —
+# task-recreate-worker, task-monitor-snapshot, task-monitor-queue,
+# task-portfolio and task-director are canonical single copies (#170, #219,
+# #220, #230, #238, #273, #275, #411, #413 —
 # task-config and task-remove act *across* loadouts, so a per-loadout copy would
 # make no sense; task-pm and task-recreate-worker differ by agent only in their
 # final launch line).
@@ -50,6 +50,8 @@ ln -sf "$SCRIPT_DIR/../bin/task-monitor-queue" ~/.local/bin/task-monitor-queue
 echo "  ✓ Script: task-monitor-queue (canonical)"; sleep 0.05
 ln -sf "$SCRIPT_DIR/../bin/task-portfolio" ~/.local/bin/task-portfolio
 echo "  ✓ Script: task-portfolio (canonical)"; sleep 0.05
+ln -sf "$SCRIPT_DIR/../bin/task-director" ~/.local/bin/task-director
+echo "  ✓ Script: task-director (canonical)"; sleep 0.05
 # task-monitor is the one compiled command (#277): built here when cargo is on
 # PATH, skipped with one line when it is not.
 # shellcheck source=lib/monitor-install.sh

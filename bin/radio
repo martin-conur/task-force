@@ -2041,6 +2041,12 @@ cmd_register() {
     _log "register: rotation marker consumed, printing the board digest and handoff note role=$role"
     _print_board_digest "$role" "$repo" || true
   fi
+  # The director's start (#413) is the PM's at portfolio scale: a fresh
+  # director-<portfolio> register prints the portfolio digest and, under it,
+  # the previous director's handoff note. Same fresh / non-alias gate.
+  if (( fresh == 1 )) && [[ -z "$existing_alias" && "$role" == director-* ]]; then
+    _print_portfolio_digest "$role" || true
+  fi
   # The away mandate (#385), on every register of its role — fresh, /compact,
   # /clear — since each one starts the agent on a context that no longer holds
   # it. Nothing unless the role auto-submits with a note.
@@ -2056,16 +2062,10 @@ cmd_register() {
 # digest is context, never a reason for register to fail.
 # TASK_FORCE_NO_PM_DIGEST=1 turns it off.
 _print_board_digest() {
-  local role="$1" repo="$2" self dir snap out
+  local role="$1" repo="$2" snap out
   [[ "${TASK_FORCE_NO_PM_DIGEST:-}" == 1 ]] && return 0
   [[ -n "$repo" && -d "$repo" ]] || return 0
-  self="${BASH_SOURCE[0]}"
-  while [[ -L "$self" ]]; do
-    dir=$(cd -P "$(dirname "$self")" && pwd)
-    self=$(readlink "$self")
-    [[ "$self" == /* ]] || self="$dir/$self"
-  done
-  snap="$(cd -P "$(dirname "$self")" && pwd)/task-monitor-snapshot"
+  snap=$(_sibling task-monitor-snapshot)
   [[ -x "$snap" ]] || { _log "register: no board digest role=$role (no $snap)"; return 0; }
   if out=$("$snap" --local --brief --repo "$repo" 2>/dev/null) && [[ -n "$out" ]]; then
     printf '%s\n' "$out"
@@ -2073,6 +2073,38 @@ _print_board_digest() {
   else
     _log "register: no board digest role=$role (task-monitor-snapshot --local --brief failed)"
   fi
+}
+
+# Print the portfolio digest for a director-<portfolio> role (#413):
+# `task-monitor-snapshot --portfolio <name> --local --brief`, which ends with
+# the previous director's handoff note. --local for the reason the board digest
+# uses it: a start stays fast and offline, and the director refreshes with a
+# full run. Context, never a reason for register to fail; the same
+# TASK_FORCE_NO_PM_DIGEST=1 turns it off.
+_print_portfolio_digest() {
+  local role="$1" snap out
+  [[ "${TASK_FORCE_NO_PM_DIGEST:-}" == 1 ]] && return 0
+  snap=$(_sibling task-monitor-snapshot)
+  [[ -x "$snap" ]] || { _log "register: no portfolio digest role=$role (no $snap)"; return 0; }
+  if out=$("$snap" --portfolio "${role#director-}" --local --brief 2>/dev/null) && [[ -n "$out" ]]; then
+    printf '%s\n' "$out"
+    _log "register: printed portfolio digest ($(printf '%s\n' "$out" | wc -l | tr -d ' ') lines) role=$role"
+  else
+    _log "register: no portfolio digest role=$role (task-monitor-snapshot --portfolio --local --brief failed)"
+  fi
+}
+
+# The path of <command>, a script that lives beside this one (symlinks
+# resolved, since ~/.local/bin/radio is one).
+_sibling() {
+  local self dir
+  self="${BASH_SOURCE[0]}"
+  while [[ -L "$self" ]]; do
+    dir=$(cd -P "$(dirname "$self")" && pwd)
+    self=$(readlink "$self")
+    [[ "$self" == /* ]] || self="$dir/$self"
+  done
+  printf '%s/%s' "$(cd -P "$(dirname "$self")" && pwd)" "$1"
 }
 
 # Register an alias session (#165): `task-pm --also <repo>` points a second

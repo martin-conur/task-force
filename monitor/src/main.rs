@@ -26,7 +26,8 @@ Usage: task-monitor [--all | --portfolio NAME] [--poll SECS]
 
 A real-time view of task-force work: the repo view (in flight, next, done) and
 the all-repos overview, which lists each repo's PM, workers and reviewers under
-its attention light and marks the agent that needs you with `← you`.
+its attention light and marks the agent that needs you with `← you`. Portfolio
+directors (task-director) are listed above the repos; t jumps to one's tab.
 
   --all         open on the all-repos overview (the default outside a repo)
   --portfolio NAME

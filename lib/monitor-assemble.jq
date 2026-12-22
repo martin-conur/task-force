@@ -5,7 +5,7 @@
 # Everything here is a join over data bin/task-monitor-snapshot already read:
 # no I/O, no forge, so --local and full runs assemble identically.
 
-def nonempty: if . == null or . == "" then null else . end;
+include "monitor-session";
 
 # A PR title with the item's label in front of it (#299). On jira the commit
 # and PR-title convention is `<KEY>: …`, and the board prints the label before
@@ -41,35 +41,10 @@ def decision_intents:
   ["review-complete-clean", "review-complete-with-findings", "changes-requested", "approved-and-merged"];
 def among($set): . as $x | $set | index([$x]) != null;
 
-# A kiro turn that dies on an API error fires no `stop` (#322), so its `busy`
-# outlives it. While a turn runs, every tool call refreshes the heartbeat
-# (`radio heartbeat` on postToolUse), so a kiro `busy` that no hook has touched
-# for $kiro_busy_stale seconds is probably sitting idle on an error. bin/radio's
-# send wakes such a role by the same window. Claude's Stop is reliable.
-def busy_stale($s):
-  $s.AGENT == "kiro" and $s.STATE == "busy"
-  and (($s.LAST_HEARTBEAT // "") as $hb
-       | $hb != "" and (($now | fromdateiso8601) - ($hb | fromdateiso8601) > $kiro_busy_stale));
-
-# Whether its wakes auto-submit (#385): AUTO_SUBMIT=1, unless a runtime
-# `radio auto-submit on --for/--until` has passed its AUTO_SUBMIT_UNTIL, which
-# radio clears only at the next send or check.
-def auto_submit($s):
-  $s.AUTO_SUBMIT == "1"
-  and (($s.AUTO_SUBMIT_UNTIL // "") as $u
-       | $u == "" or (($u | fromdateiso8601) > ($now | fromdateiso8601)));
-
-def session_obj($S; $role):
-  $S[$role] as $s
-  | if $s == null then null else
-      {role: $role, state: ($s.STATE | nonempty), last_heartbeat: ($s.LAST_HEARTBEAT | nonempty),
-       busy_stale: busy_stale($s),
-       tab: ($s.TAB | nonempty), tab_id: ($s.TAB_ID | nonempty),
-       zellij_session: ($s.ZELLIJ_SESSION | nonempty), agent: ($s.AGENT | nonempty),
-       profile: ($s.PROFILE | nonempty),
-       auto_submit: auto_submit($s),
-       auto_submit_until: (if auto_submit($s) then ($s.AUTO_SUBMIT_UNTIL | nonempty) else null end)}
-    end;
+# A radio session file as a snapshot session object: lib/monitor-session.jq,
+# shared with the snapshot's directors (#413). $now and $kiro_busy_stale are
+# this program's arguments.
+def session_obj($S; $role): session_obj($S; $role; $now; $kiro_busy_stale);
 
 # Message order. created_at has one-second resolution, and a radio id does NOT
 # break the tie: after the timestamp it carries the sender and a random suffix,
@@ -78,11 +53,6 @@ def session_obj($S; $role):
 # order; a message the log no longer holds (it keeps its last ~512KB) sorts
 # after any that it does in that second, then by id.
 def msg_order: [.created_at, (.seq // 1e18), .id];
-
-# A heartbeat older than `radio orphans`' threshold (1h) means the tab is gone:
-# a crashed tab leaves STATE=awaiting behind forever (bin/radio, cmd_send).
-def fresh($now): (. // "") as $hb
-  | $hb != "" and (($now | fromdateiso8601) - ($hb | fromdateiso8601) < 3600);
 
 def status($pr; $last_review; $has_reviewer):
   if $pr == null then "implementing"

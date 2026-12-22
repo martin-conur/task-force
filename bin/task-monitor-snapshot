@@ -675,7 +675,7 @@ _snapshot_repo() {
     --slurpfile done_items "$w/done.ndjson" \
     --slurpfile delivered "$w/delivered.ndjson" \
     --slurpfile handoff "$w/handoff.json" \
-    -f "$AW_ROOT/lib/monitor-assemble.jq"
+    -L "$AW_ROOT/lib" -f "$AW_ROOT/lib/monitor-assemble.jq"
 }
 
 # ----- main -----------------------------------------------------------------
@@ -729,6 +729,21 @@ fi
 DOC=$(jq -s --arg now "$NOW" --arg mode "$([[ "$LOCAL_ONLY" == 1 ]] && echo local || echo full)" \
   '{schema: 1, generated_at: $now, mode: $mode, repos: .}' "$WORK/repos.ndjson")
 
+# The directors (#413): every director-<portfolio> session, as the PM's session
+# object plus its portfolio and `stale`, no heartbeat within the hour (a quit
+# kiro director leaves its file behind); with --portfolio, that portfolio's only. They sit
+# above the repos, so they are the document's, not a repo's.
+DOC=$(printf '%s\n' "$DOC" | jq -L "$AW_ROOT/lib" --arg now "$NOW" --argjson stale "$KIRO_BUSY_STALE_SECS" \
+  --arg portfolio "$PORTFOLIO" --slurpfile sessions "$WORK/sessions.json" '
+  include "monitor-session";
+  $sessions[0] as $S
+  | .directors = [ $S | keys[] | select(startswith("director-"))
+      | select(($S[.].ALIAS // "") == "")
+      | ltrimstr("director-") as $p
+      | select($portfolio == "" or $p == $portfolio)
+      | session_obj($S; "director-" + $p; $now; $stale)
+        + {portfolio: $p, stale: (($S["director-" + $p].LAST_HEARTBEAT) | fresh($now) | not)} ]')
+
 # --- the portfolio's history (#412). Each repo's trend compares it with the
 # oldest history day of the last 7, today excluded; then a full run records
 # today's counts and signals, the last run of a UTC day winning. --local reads
@@ -752,9 +767,12 @@ if [[ -n "$PORTFOLIO" ]]; then
   else
     cp "$BASE" "$WORK/base.json"
   fi
-  DOC=$(printf '%s\n' "$DOC" | jq --arg name "$PORTFOLIO" --argjson t "$THRESHOLDS" --slurpfile base "$WORK/base.json" '
+  # The previous director's handoff note (#413), task-monitor-queue's format.
+  _handoff_json "$(aw_portfolio_handoff_file "$PORTFOLIO")" > "$WORK/director-handoff.json"
+  DOC=$(printf '%s\n' "$DOC" | jq --arg name "$PORTFOLIO" --argjson t "$THRESHOLDS" --slurpfile base "$WORK/base.json" \
+    --slurpfile handoff "$WORK/director-handoff.json" '
     $base[0] as $b
-    | .portfolio = {name: $name, thresholds: $t}
+    | .portfolio = {name: $name, thresholds: $t, handoff: $handoff[0]}
     | .repos |= map(
         .root as $root
         | ([($b.repos // [])[] | select(.root == $root)][0] // null) as $prior

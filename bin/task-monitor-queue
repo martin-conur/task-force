@@ -38,6 +38,12 @@ set -euo pipefail
 # digest. One note per repo: a write replaces it, and nothing else removes it
 # but `handoff clear`.
 #
+# `handoff --portfolio <name>` is the director's note instead (#413): the same
+# format and the same three verbs, kept per portfolio in the director's
+# workspace, ${TASK_FORCE_HOME}/portfolios/<name>/handoff.md, with role
+# director-<name>. task-monitor-snapshot --portfolio reads it, and a fresh
+# director start prints it under the portfolio digest. It needs no repo.
+#
 # Must run on /bin/bash 3.2: no associative arrays, no mapfile.
 
 # Resolve own path through symlinks -> AW_ROOT.
@@ -52,6 +58,8 @@ AW_ROOT=$(dirname "$BIN_DIR")
 
 # shellcheck source=lib/repo-name.sh
 source "$AW_ROOT/lib/repo-name.sh"
+# shellcheck source=lib/portfolio.sh
+source "$AW_ROOT/lib/portfolio.sh"
 
 usage() {
   cat <<'EOF'
@@ -60,7 +68,7 @@ Usage: task-monitor-queue [show]
        task-monitor-queue add <ref>... [--note <ref>=<text>]... [--title <ref>=<text>]...
        task-monitor-queue rm <ref>... [--quiet]
        task-monitor-queue clear
-       task-monitor-queue handoff write|show|clear
+       task-monitor-queue handoff write|show|clear [--portfolio NAME]
        (every form also takes --repo DIR)
 
 The PM's short-term queue for this repo: the "Next" section of task-monitor.
@@ -78,7 +86,9 @@ The PM's short-term queue for this repo: the "Next" section of task-monitor.
             show   print it
             clear  remove it
           A fresh PM start prints it under the board digest, with its age,
-          and keeps it until the next write replaces it
+          and keeps it until the next write replaces it. With --portfolio
+          NAME it is the director's note for that portfolio instead (#413),
+          kept beside the portfolio's history; no repo is needed
 
   --note <ref>=<text>  a one-line note for <ref>, which must be one of the
                        refs given or already queued. An empty text clears it.
@@ -121,6 +131,7 @@ NOTE_ARGS=()
 TITLE_ARGS=()
 QUIET=0
 REPO_ARG=""
+PORTFOLIO=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --note)
@@ -135,6 +146,9 @@ while [[ $# -gt 0 ]]; do
     --repo)
       [[ $# -ge 2 ]] || { echo "Error: --repo requires a value" >&2; exit 2; }
       REPO_ARG="$2"; shift 2 ;;
+    --portfolio)
+      [[ $# -ge 2 && -n "$2" ]] || { echo "Error: --portfolio requires a name" >&2; exit 2; }
+      PORTFOLIO="$2"; shift 2 ;;
     -h|--help) usage 0 ;;
     --) shift; ARGS+=("$@"); break ;;
     -*) echo "Error: unknown option: $1" >&2; usage 2 >&2 ;;
@@ -162,18 +176,33 @@ if [[ ${#TITLE_ARGS[@]} -gt 0 && "$CMD" != set && "$CMD" != add ]]; then
   exit 2
 fi
 
-ROOT=$(aw_main_repo_root "${REPO_ARG:-$PWD}") \
-  || { echo "Error: not in a git repo: ${REPO_ARG:-$PWD}" >&2; exit 1; }
-REPO_NAME=$(aw_main_repo_name "$ROOT")
-QUEUE="${TASK_FORCE_HOME:-$HOME/.task-force}/monitor/$REPO_NAME/queue"
-HANDOFF="$(dirname "$QUEUE")/handoff.md"
+if [[ -n "$PORTFOLIO" ]]; then
+  [[ "$CMD" == handoff ]] || { echo "Error: --portfolio goes with handoff" >&2; exit 2; }
+  [[ -z "$REPO_ARG" ]] || { echo "Error: --repo and --portfolio are exclusive" >&2; exit 2; }
+  aw_portfolio_valid_name "$PORTFOLIO" || { echo "Error: '$PORTFOLIO' is not a portfolio name" >&2; exit 2; }
+  [[ -f "$(aw_portfolio_file "$PORTFOLIO")" ]] \
+    || { echo "Error: no portfolio '$PORTFOLIO' (task-portfolio list)" >&2; exit 1; }
+  # The director's note (#413): its workspace, beside the portfolio's history.
+  HANDOFF="$(aw_portfolio_handoff_file "$PORTFOLIO")"
+  HANDOFF_ROLE="director-$PORTFOLIO"
+  HANDOFF_NEXT="director"
+else
+  ROOT=$(aw_main_repo_root "${REPO_ARG:-$PWD}") \
+    || { echo "Error: not in a git repo: ${REPO_ARG:-$PWD}" >&2; exit 1; }
+  REPO_NAME=$(aw_main_repo_name "$ROOT")
+  QUEUE="${TASK_FORCE_HOME:-$HOME/.task-force}/monitor/$REPO_NAME/queue"
+  HANDOFF="$(dirname "$QUEUE")/handoff.md"
+  HANDOFF_ROLE="pm-$REPO_NAME"
+  HANDOFF_NEXT="PM"
+fi
 
 # ----- the handoff note -----------------------------------------------------
 
-# Who is writing: the PM role and the agent its session recorded, so the next
-# PM reads whether the note came from claude or kiro. Either may be empty.
+# Who is writing: the PM (or director) role and the agent its session
+# recorded, so the next one reads whether the note came from claude or kiro.
+# Either may be empty.
 _handoff_write() {
-  local role="pm-$REPO_NAME" sessions agent="" note tmp lines
+  local role="$HANDOFF_ROLE" sessions agent="" note tmp lines
   sessions="${TASK_FORCE_HOME:-$HOME/.task-force}/radio/sessions"
   agent=$(grep -E '^AGENT=' "$sessions/$role.info" 2>/dev/null | head -1 | cut -d= -f2-) || agent=""
   [[ -n "$agent" ]] || agent=$(head -1 "$sessions/$role.agent" 2>/dev/null) || agent=""
@@ -192,7 +221,7 @@ _handoff_write() {
   } > "$tmp"
   mv -f "$tmp" "$HANDOFF"
   lines=$(printf '%s\n' "$note" | grep -c .) || lines=0
-  [[ "$QUIET" == 1 ]] || echo "handoff: $lines line(s) saved; the next PM start prints them"
+  [[ "$QUIET" == 1 ]] || echo "handoff: $lines line(s) saved; the next $HANDOFF_NEXT start prints them"
 }
 
 if [[ "$CMD" == handoff ]]; then

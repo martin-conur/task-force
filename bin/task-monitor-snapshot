@@ -730,7 +730,8 @@ DOC=$(jq -s --arg now "$NOW" --arg mode "$([[ "$LOCAL_ONLY" == 1 ]] && echo loca
   '{schema: 1, generated_at: $now, mode: $mode, repos: .}' "$WORK/repos.ndjson")
 
 # The directors (#413): every director-<portfolio> session, as the PM's session
-# object plus its portfolio; with --portfolio, that portfolio's only. They sit
+# object plus its portfolio and `stale`, no heartbeat within the hour (a quit
+# kiro director leaves its file behind); with --portfolio, that portfolio's only. They sit
 # above the repos, so they are the document's, not a repo's.
 DOC=$(printf '%s\n' "$DOC" | jq -L "$AW_ROOT/lib" --arg now "$NOW" --argjson stale "$KIRO_BUSY_STALE_SECS" \
   --arg portfolio "$PORTFOLIO" --slurpfile sessions "$WORK/sessions.json" '
@@ -740,7 +741,8 @@ DOC=$(printf '%s\n' "$DOC" | jq -L "$AW_ROOT/lib" --arg now "$NOW" --argjson sta
       | select(($S[.].ALIAS // "") == "")
       | ltrimstr("director-") as $p
       | select($portfolio == "" or $p == $portfolio)
-      | session_obj($S; "director-" + $p; $now; $stale) + {portfolio: $p} ]')
+      | session_obj($S; "director-" + $p; $now; $stale)
+        + {portfolio: $p, stale: (($S["director-" + $p].LAST_HEARTBEAT) | fresh($now) | not)} ]')
 
 # --- the portfolio's history (#412). Each repo's trend compares it with the
 # oldest history day of the last 7, today excluded; then a full run records

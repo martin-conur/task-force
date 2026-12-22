@@ -711,7 +711,11 @@ so `task-director` provisions it on every launch:
 
 - claude: `.claude/commands/director.md` (the `/director` prompt, refreshed),
   and the radio hooks merged into `.claude/settings.json` (a radio entry
-  already there is kept, as task-init does). `CLAUDE.md` imports the prompt;
+  already there is kept, as task-init does). A `settings.json` that jq cannot
+  parse is left untouched and the launch stops, saying so; an empty one is
+  taken as `{}`. The allow-list is the director's reads only: `radio check`,
+  `read` and `ack` but not `send`, and `task-monitor-queue handoff` only with
+  `--portfolio`. `CLAUDE.md` imports the prompt;
   it is written the first time and then left alone, so add your own notes to
   it. The agent starts with no `/director` argument, since the import already
   loads the prompt, and survives a `/clear`.
@@ -737,7 +741,9 @@ asked.
 **In task-monitor**, every director session is in the snapshot's top-level
 `directors` (with `--portfolio`, only that portfolio's), and the overview
 lists them above the repos; `t` jumps to one's tab, and `!` keeps a director
-that is `awaiting` you.
+that is `awaiting` you. A director with no heartbeat within the hour is
+`stale` (a quit kiro director leaves its session file behind): its row is
+dimmed, reads `stale: gone?`, and `!` leaves it out.
 
 The `/director` prompt ships with every loadout (`commands/director.md`,
 `agents/director.json`), so task-init installs it into repos too; it is one

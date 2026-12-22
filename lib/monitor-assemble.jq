@@ -54,11 +54,6 @@ def session_obj($S; $role): session_obj($S; $role; $now; $kiro_busy_stale);
 # after any that it does in that second, then by id.
 def msg_order: [.created_at, (.seq // 1e18), .id];
 
-# A heartbeat older than `radio orphans`' threshold (1h) means the tab is gone:
-# a crashed tab leaves STATE=awaiting behind forever (bin/radio, cmd_send).
-def fresh($now): (. // "") as $hb
-  | $hb != "" and (($now | fromdateiso8601) - ($hb | fromdateiso8601) < 3600);
-
 def status($pr; $last_review; $has_reviewer):
   if $pr == null then "implementing"
   elif $pr.state == "MERGED" then "merged"

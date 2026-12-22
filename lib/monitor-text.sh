@@ -134,9 +134,17 @@ tm_portfolio_digest() {
   printf '%s\n' "$doc" | jq -r -L "$lib" --argjson repo_cap "$repo_cap" --argjson note_cap "$note_cap" \
     --arg part digest -f "$lib/portfolio-digest.jq" | _tm_cap "$cap" \
     '… %d more line(s): run task-monitor-snapshot --portfolio <name> --local for the JSON.'
-  printf '%s\n' "$doc" | jq -r -L "$lib" --argjson repo_cap "$repo_cap" --argjson note_cap "$note_cap" \
-    --arg part handoff -f "$lib/portfolio-digest.jq" | _tm_cap "$director_cap" \
-    '  … %d more line(s): task-monitor-queue handoff show --portfolio <name> prints the whole note.'
+  # A note jq cannot render is said to be there, never dropped in silence.
+  local note name
+  if note=$(printf '%s\n' "$doc" | jq -r -L "$lib" --argjson repo_cap "$repo_cap" --argjson note_cap "$note_cap" \
+              --arg part handoff -f "$lib/portfolio-digest.jq" 2>/dev/null); then
+    [[ -z "$note" ]] || printf '%s\n' "$note" | _tm_cap "$director_cap" \
+      '  … %d more line(s): task-monitor-queue handoff show --portfolio <name> prints the whole note.'
+  else
+    name=$(printf '%s\n' "$doc" | jq -r '.portfolio.name // empty' 2>/dev/null) || name=""
+    printf '[handoff] The previous director left a note that could not be read: task-monitor-queue handoff show --portfolio %s\n' \
+      "${name:-<name>}"
+  fi
 }
 
 # At most <cap> lines of stdin. When there are more, the last line kept is

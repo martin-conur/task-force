@@ -190,8 +190,23 @@ _atomic() {
   cat > "$tmp" && mv -f "$tmp" "$1"
 }
 
+# _jq_into <file> <jq args...>: jq's output replaces <file>, atomically, only
+# when jq succeeded and printed something. A failed merge never truncates it:
+# a pipe into _atomic would move jq's empty output over the file.
+_jq_into() {
+  local target="$1" tmp
+  shift
+  tmp="$target.tmp.$$"
+  if jq "$@" > "$tmp" && [[ -s "$tmp" ]]; then
+    mv -f "$tmp" "$target"
+  else
+    rm -f "$tmp"
+    return 1
+  fi
+}
+
 _provision_claude() {
-  local settings="$WS/.claude/settings.json" before
+  local settings="$WS/.claude/settings.json"
   mkdir -p "$WS/.claude/commands"
   cp "$PROMPT_SRC" "$WS/.claude/commands/director.md"
   if [[ ! -f "$WS/CLAUDE.md" ]]; then
@@ -206,10 +221,12 @@ _provision_claude() {
   # The same hooks task-init merges into a repo (radio-hook-cmds), but the
   # register's, and the same rule: a radio entry already there is kept, so a
   # user's own hooks and edits survive. The allow-list is the director's
-  # reads; everything else stays confirmation-gated.
-  [[ -f "$settings" ]] || printf '{}\n' > "$settings"
-  before=$(cat "$settings")
-  printf '%s\n' "$before" | jq --arg sess "$REGISTER_CMD" '
+  # reads; everything else stays confirmation-gated: radio's sends and a
+  # repo's handoff note included, since the director acts on no repo.
+  # A missing or blank file holds nothing to keep, so it starts as {}.
+  grep -q '[^[:space:]]' "$settings" 2>/dev/null || printf '{}\n' > "$settings"
+  # shellcheck disable=SC2016  # a jq program: $sess is jq's, not the shell's
+  _jq_into "$settings" --arg sess "$REGISTER_CMD" '
     def add_radio(arr; cmd):
       if (arr // []) | any((.hooks // []) | any((.command // "") | startswith("radio "))) then arr
       else (arr // []) + [{hooks: [{type: "command", command: cmd}]}] end;
@@ -229,27 +246,32 @@ _provision_claude() {
     | .permissions //= {}
     | .permissions.allow = ((.permissions.allow // []) + [
         "Read", "Grep", "Glob",
-        "Bash(radio *)",
+        "Bash(radio check*)", "Bash(radio read *)", "Bash(radio ack*)",
         "Bash(task-monitor-snapshot *)",
         "Bash(task-portfolio list)",
         "Bash(task-portfolio show *)",
-        "Bash(task-monitor-queue handoff *)",
+        "Bash(task-monitor-queue handoff * --portfolio *)",
         "Bash(gh pr list *)", "Bash(gh pr view *)",
         "Bash(gh issue list *)", "Bash(gh issue view *)"
-      ] | unique)' | _atomic "$settings"
+      ] | unique)' "$settings" || {
+    echo "Error: could not merge the radio hooks into $settings (is it valid JSON?)." >&2
+    echo "       It is left as it was. Fix or remove it, then run task-director again." >&2
+    exit 1
+  }
 }
 
 _provision_kiro() {
   mkdir -p "$WS/.kiro/agents"
   # The agent config is task-force's, so it is rewritten whole, hooks included.
-  jq --arg spawn "$REGISTER_CMD" '
+  # shellcheck disable=SC2016  # a jq program: $spawn is jq's
+  _jq_into "$WS/.kiro/agents/director.json" --arg spawn "$REGISTER_CMD" '
     .hooks = {
       agentSpawn:       [{command: $spawn}],
       userPromptSubmit: [{command: "radio busy"}],
       stop:             [{command: "radio ready"}],
       postToolUse:      [{command: "radio heartbeat"}],
       preToolUse:       [{matcher: "shell", command: "radio bash-guard"}]
-    }' "$PROMPT_SRC" | _atomic "$WS/.kiro/agents/director.json"
+    }' "$PROMPT_SRC" || { echo "Error: could not write $WS/.kiro/agents/director.json from $PROMPT_SRC" >&2; exit 1; }
 }
 
 case "$AGENT" in

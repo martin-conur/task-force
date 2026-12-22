@@ -24,6 +24,12 @@ def auto_submit($s; $now):
   and (($s.AUTO_SUBMIT_UNTIL // "") as $u
        | $u == "" or (($u | fromdateiso8601) > ($now | fromdateiso8601)));
 
+# A heartbeat older than `radio orphans`' threshold (1h) means the tab is gone:
+# a crashed tab leaves STATE=awaiting behind forever (bin/radio, cmd_send).
+def fresh($now): (. // "") as $hb
+  | $hb != "" and (($now | fromdateiso8601) - ($hb | fromdateiso8601) < 3600);
+# Shared with the snapshot's directors (#413), whose `stale` is its negation.
+
 # $S is every session file, {role: {KEY: value}}; null when <role> has none.
 def session_obj($S; $role; $now; $stale):
   $S[$role] as $s

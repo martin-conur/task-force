@@ -150,6 +150,40 @@ register_director() {
   assert_output "radio stop-hook,radio prompt-hook,radio unregister"
   run jq -r '.permissions.allow | index("Bash(task-monitor-snapshot *)") != null' "$WS/.claude/settings.json"
   assert_output true
+  # Reads only: no radio send, and no repo's handoff note.
+  run jq -r '.permissions.allow[]' "$WS/.claude/settings.json"
+  refute_line "Bash(radio *)"
+  refute_line "Bash(task-monitor-queue handoff *)"
+  assert_line "Bash(radio read *)"
+  assert_line "Bash(task-monitor-queue handoff * --portfolio *)"
+}
+
+@test "a settings.json task-director cannot parse is left untouched, and the launch stops (#413)" {
+  mkdir -p "$WS/.claude"
+  printf '{"permissions": {"allow": ["Read",]}}\n' > "$WS/.claude/settings.json"
+  local before
+  before=$(cat "$WS/.claude/settings.json")
+  run "$TASK_DIRECTOR" work --agent claude
+  assert_failure
+  assert_output --partial "could not merge the radio hooks into $WS/.claude/settings.json"
+  assert_output --partial "It is left as it was"
+  assert_equal "$(cat "$WS/.claude/settings.json")" "$before"
+  run ls "$WS/.claude"
+  refute_output --partial ".tmp."
+  # Stopped before the tab or the agent.
+  run stub_calls claude
+  assert_output ""
+  run stub_calls zellij
+  refute_output --partial "rename-tab"
+}
+
+@test "an empty settings.json is taken as {} and gets the hooks (#413)" {
+  mkdir -p "$WS/.claude"
+  : > "$WS/.claude/settings.json"
+  run "$TASK_DIRECTOR" work --agent claude
+  assert_success
+  run jq -r '.hooks.SessionStart[0].hooks[0].command' "$WS/.claude/settings.json"
+  assert_output --partial "radio register --role"
 }
 
 @test "the workspace CLAUDE.md is written once and not overwritten; the prompt and hooks are refreshed (#413)" {
@@ -273,8 +307,8 @@ NOTE
   echo "Watching nothing." | "$QUEUE_CMD" handoff write --portfolio work >/dev/null
   run "$SNAPSHOT" --portfolio work --local
   assert_success
-  run jq -r '.directors[0] | [.role, .portfolio, .state, .tab_id, .agent] | join(" ")' <<<"$output"
-  assert_output "director-work work idle 6 claude"
+  run jq -r '.directors[0] | [.role, .portfolio, .state, .tab_id, .agent, .stale] | join(" ")' <<<"$output"
+  assert_output "director-work work idle 6 claude false"
   run "$SNAPSHOT" --portfolio work --local
   run jq -r '.portfolio.handoff | [.role, .text] | join(": ")' <<<"$output"
   assert_output "director-work: Watching nothing."
@@ -285,4 +319,18 @@ NOTE
   run "$SNAPSHOT" --repo "$MAIN_REPO" --local
   run jq -r '.directors | length' <<<"$output"
   assert_output 1
+  # No heartbeat within the hour: stale, as `radio orphans` would judge it.
+  director_session kiro 7200 6
+  run "$SNAPSHOT" --portfolio work --local
+  run jq -r '.directors[0].stale' <<<"$output"
+  assert_output true
+}
+
+@test "a director note the digest cannot render is reported, not dropped (#413)" {
+  local doc='{"generated_at":"2026-12-22T00:00:00Z","mode":"local","repos":[],
+    "portfolio":{"name":"work","thresholds":{},"handoff":{"text":5}}}'
+  run /bin/bash -c 'source "$1"; printf "%s\n" "$2" | tm_portfolio_digest' _ "$REPO_ROOT_REAL/lib/monitor-text.sh" "$doc"
+  assert_success
+  assert_line --partial "[portfolio] work:"
+  assert_line "[handoff] The previous director left a note that could not be read: task-monitor-queue handoff show --portfolio work"
 }

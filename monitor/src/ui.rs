@@ -242,7 +242,7 @@ fn overview(f: &mut Frame, app: &App, area: Rect) {
         });
     }
     if lines.is_empty() {
-        let msg = if app.needs_you && !repos.is_empty() {
+        let msg = if app.needs_you && !(repos.is_empty() && directors.is_empty()) {
             " nothing needs you · ! shows every agent"
         } else {
             " no repos: no radio session names one, and this is not a repo"
@@ -320,12 +320,17 @@ fn director_line(d: &Director, selected: bool, agent_w: usize, w: usize) -> Line
     let s = &d.session;
     let state = s.shown_state();
     let you = director_needs_you(d);
-    let words = if you {
+    let words = if d.stale {
+        // No heartbeat within the hour: most likely gone (a quit kiro
+        // director leaves its session file behind).
+        "stale: gone?"
+    } else if you {
         "waiting on you"
     } else {
         state.unwrap_or("no session")
     };
     let portfolio = d.portfolio.as_deref().unwrap_or("?");
+    let title = format!("portfolio {portfolio}");
     agent_line(
         selected,
         "director",
@@ -334,7 +339,11 @@ fn director_line(d: &Director, selected: bool, agent_w: usize, w: usize) -> Line
         state,
         words,
         dim(),
-        Span::styled(format!("portfolio {portfolio}"), title_style(selected)),
+        if d.stale {
+            Span::styled(title, dim())
+        } else {
+            Span::styled(title, title_style(selected))
+        },
         you,
         w,
     )
@@ -1392,6 +1401,21 @@ mod tests {
             .take_while(|l| !l.starts_with('─'))
             .filter(|l| !l.is_empty())
             .collect()
+    }
+
+    #[test]
+    fn a_stale_director_says_so_and_a_directors_only_overview_is_not_empty() {
+        let json = r#"{"schema":1,"repos":[],"directors":[
+            {"role":"director-a","portfolio":"a","state":"awaiting","agent":"kiro","stale":true}]}"#;
+        let mut a = app(json, false);
+        let s = overview_lines(&mut a, 120);
+        assert!(
+            s[0].contains("stale: gone?") && !s[0].contains("← you"),
+            "{s:?}"
+        );
+        a.key(crate::app::Key::Char('!'), now());
+        let s = overview_lines(&mut a, 120);
+        assert!(s[0].contains("nothing needs you"), "{s:?}");
     }
 
     #[test]

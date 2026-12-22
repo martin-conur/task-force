@@ -112,9 +112,10 @@ impl OvRow {
     }
 }
 
-/// A director needs you when it waits on you, as its `STATE=` says.
+/// A director needs you when it waits on you, as its `STATE=` says, and is
+/// not stale: a dead tab leaves `awaiting` behind.
 pub fn director_needs_you(d: &Director) -> bool {
-    d.session.state.as_deref() == Some("awaiting")
+    !d.stale && d.session.state.as_deref() == Some("awaiting")
 }
 
 fn has_signal(repo: &Repo, kind: &str) -> bool {
@@ -742,6 +743,16 @@ pub(crate) mod tests {
              "agent": "kiro", "profile": "gw"}
         ]);
         v.to_string()
+    }
+
+    #[test]
+    fn a_stale_director_never_needs_you() {
+        let json = r#"{"schema":1,"repos":[],"directors":[
+            {"role":"director-a","portfolio":"a","state":"awaiting","stale":true},
+            {"role":"director-b","portfolio":"b","state":"awaiting","stale":false}]}"#;
+        let mut app = app_with(json, false);
+        app.key(Key::Char('!'), now());
+        assert_eq!(app.overview_rows(), vec![OvRow::Director(1)]);
     }
 
     #[test]

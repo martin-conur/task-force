@@ -27,6 +27,9 @@ pub struct Snapshot {
 #[serde(default)]
 pub struct Director {
     pub portfolio: Option<String>,
+    /// No heartbeat within the hour: a quit kiro director leaves its session
+    /// file behind, so this is most likely gone.
+    pub stale: bool,
     #[serde(flatten)]
     pub session: Session,
 }

@@ -55,7 +55,7 @@ Revisions within version 1:
 | `mode` | `"full"` \| `"local"` | `local` when run with `--local` |
 | `repos` | array of repo | the current repo first, then the others by path |
 | `portfolio` | object | with `--portfolio` only: `name`, `thresholds` (the [delivery](#delivery) thresholds in effect), and `handoff`, the previous director's note in the shape of a repo's [`handoff`](#handoff), or null (#413) |
-| `directors` | array | every `director-<portfolio>` radio session (`task-director`, #413), alias sessions left out; with `--portfolio`, that portfolio's only. Each is a [`pm`](#pm)-shaped session object (`role`, `state`, `last_heartbeat`, `busy_stale`, `tab`, `tab_id`, `zellij_session`, `agent`, `profile`, `auto_submit`, `auto_submit_until`) plus `portfolio`, its name. Empty when there is none |
+| `directors` | array | every `director-<portfolio>` radio session (`task-director`, #413), alias sessions left out; with `--portfolio`, that portfolio's only. Each is a [`pm`](#pm)-shaped session object (`role`, `state`, `last_heartbeat`, `busy_stale`, `tab`, `tab_id`, `zellij_session`, `agent`, `profile`, `auto_submit`, `auto_submit_until`) plus `portfolio`, its name, and `stale`: true when its heartbeat is over an hour old (`radio orphans`' rule), as a quit kiro director leaves its session file behind. Empty when there is none |
 
 ## Repo
 

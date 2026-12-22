@@ -7,7 +7,7 @@ use std::time::Instant;
 use chrono::{DateTime, Utc};
 
 use crate::refresh::Mode;
-use crate::snapshot::{InFlight, Repo, Snapshot};
+use crate::snapshot::{Director, InFlight, Repo, Snapshot};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
@@ -87,10 +87,13 @@ pub fn rows(repo: &Repo) -> Vec<Row> {
         .collect()
 }
 
-/// A row of the overview: a repo, then its agents under it. Indices are
-/// into `repos`, a repo's `in_flight` and an item's `reviewers`.
+/// A row of the overview: the directors first, then each repo with its
+/// agents under it. Indices are into `directors`, `repos`, a repo's
+/// `in_flight` and an item's `reviewers`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OvRow {
+    /// A portfolio's director (#413): above the repos, in no repo.
+    Director(usize),
     Repo(usize),
     Pm(usize),
     Worker(usize, usize),
@@ -98,11 +101,20 @@ pub enum OvRow {
 }
 
 impl OvRow {
-    pub fn repo(self) -> usize {
+    /// The repo the row is in; a director is in none.
+    pub fn repo(self) -> Option<usize> {
         match self {
-            OvRow::Repo(r) | OvRow::Pm(r) | OvRow::Worker(r, _) | OvRow::Reviewer(r, _, _) => r,
+            OvRow::Director(_) => None,
+            OvRow::Repo(r) | OvRow::Pm(r) | OvRow::Worker(r, _) | OvRow::Reviewer(r, _, _) => {
+                Some(r)
+            }
         }
     }
+}
+
+/// A director needs you when it waits on you, as its `STATE=` says.
+pub fn director_needs_you(d: &Director) -> bool {
+    d.session.state.as_deref() == Some("awaiting")
 }
 
 fn has_signal(repo: &Repo, kind: &str) -> bool {
@@ -133,10 +145,14 @@ pub fn worker_needs_you(repo: &Repo, item: &InFlight) -> bool {
         })
 }
 
-/// Every overview row, in screen order. `needs_you` keeps only the agents
-/// that need you, under their repo's row, and drops repos with none.
-pub fn overview_rows(repos: &[Repo], needs_you: bool) -> Vec<OvRow> {
-    let mut out = Vec::new();
+/// Every overview row, in screen order: the directors, then the repos.
+/// `needs_you` keeps only the agents that need you, under their repo's row,
+/// and drops repos with none.
+pub fn overview_rows(directors: &[Director], repos: &[Repo], needs_you: bool) -> Vec<OvRow> {
+    let mut out: Vec<OvRow> = (0..directors.len())
+        .filter(|&d| !needs_you || director_needs_you(&directors[d]))
+        .map(OvRow::Director)
+        .collect();
     for (r, repo) in repos.iter().enumerate() {
         let mut agents = Vec::new();
         if !needs_you || pm_needs_you(repo) {
@@ -281,6 +297,13 @@ impl App {
             .unwrap_or(&[])
     }
 
+    pub fn directors(&self) -> &[Director] {
+        self.snapshot
+            .as_ref()
+            .map(|s| s.directors.as_slice())
+            .unwrap_or(&[])
+    }
+
     pub fn current_repo(&self) -> Option<&Repo> {
         match &self.view {
             View::Repo(name) => self
@@ -292,7 +315,7 @@ impl App {
     }
 
     pub fn overview_rows(&self) -> Vec<OvRow> {
-        overview_rows(self.repos(), self.needs_you)
+        overview_rows(self.directors(), self.repos(), self.needs_you)
     }
 
     pub fn selected_overview_row(&self) -> Option<OvRow> {
@@ -307,10 +330,20 @@ impl App {
         fn or_index(v: Option<&str>, i: usize) -> String {
             v.map_or_else(|| format!("#{i}"), str::to_string)
         }
-        let repo = &self.repos()[row.repo()];
-        let name = or_index(repo.name.as_deref(), row.repo());
+        let r = match row {
+            OvRow::Director(d) => {
+                return format!(
+                    "d:{}",
+                    or_index(self.directors()[d].session.role.as_deref(), d)
+                )
+            }
+            OvRow::Repo(r) | OvRow::Pm(r) | OvRow::Worker(r, _) | OvRow::Reviewer(r, _, _) => r,
+        };
+        let repo = &self.repos()[r];
+        let name = or_index(repo.name.as_deref(), r);
         let slug = |i: usize| or_index(repo.in_flight[i].slug.as_deref(), i);
         match row {
+            OvRow::Director(_) => unreachable!("returned above"),
             OvRow::Repo(_) => format!("r:{name}"),
             OvRow::Pm(_) => format!("p:{name}"),
             OvRow::Worker(_, i) => format!("w:{name}:{}", slug(i)),
@@ -450,7 +483,11 @@ impl App {
             }
             Key::Enter => {
                 let row = self.selected_overview_row()?;
-                let repo = &self.repos()[row.repo()];
+                let Some(r) = row.repo() else {
+                    self.flash(now, NO_REPO);
+                    return None;
+                };
+                let repo = &self.repos()[r];
                 let name = repo.name.clone()?;
                 // An agent row opens its repo on that agent's item.
                 let item = match row {
@@ -476,7 +513,8 @@ impl App {
                 let row = self.overview_key.clone();
                 let repo = self
                     .selected_overview_row()
-                    .map(|r| self.overview_row_key(OvRow::Repo(r.repo())));
+                    .and_then(|r| r.repo())
+                    .map(|r| self.overview_row_key(OvRow::Repo(r)));
                 self.needs_you = !self.needs_you;
                 let kept = row.is_some_and(|k| self.select_overview(&k))
                     || repo.is_some_and(|k| self.select_overview(&k));
@@ -487,8 +525,12 @@ impl App {
             }
             Key::Char('t') => {
                 let row = self.selected_overview_row()?;
-                let repo = &self.repos()[row.repo()];
+                if let OvRow::Director(d) = row {
+                    return Some(director_tab(&self.directors()[d]));
+                }
+                let repo = &self.repos()[row.repo()?];
                 return Some(match row {
+                    OvRow::Director(_) => unreachable!("returned above"),
                     OvRow::Repo(_) | OvRow::Pm(_) => pm_tab(repo).unwrap_or_else(no_pm),
                     OvRow::Worker(_, i) => worker_tab(&repo.in_flight[i]),
                     OvRow::Reviewer(_, i, k) => {
@@ -623,6 +665,17 @@ fn worker_tab(item: &InFlight) -> Action {
 }
 
 const NOT_A_WORKER: &str = "R recreates a worker whose tab is gone: select a worker";
+const NO_REPO: &str = "a director is in no repo: t jumps to its tab";
+
+/// `t` on a director (#413): its tab, by the session's id and role.
+fn director_tab(d: &Director) -> Action {
+    Action::GotoTab {
+        tab_id: d.session.tab_id.clone(),
+        name: d.session.role.clone().unwrap_or_default(),
+        session: d.session.zellij_session.clone(),
+        worker: false,
+    }
+}
 
 /// `R` on a worker: recreate it in its repo's zellij session, which is the
 /// PM's, else the one the worker last ran in. A worker with no slug has
@@ -678,6 +731,54 @@ pub(crate) mod tests {
     }
 
     pub(crate) const MULTI: &str = include_str!("../tests/fixtures/multi.json");
+
+    /// MULTI with two directors (#413): one idle in tab 6, one awaiting.
+    pub(crate) fn with_directors() -> String {
+        let mut v: serde_json::Value = serde_json::from_str(MULTI).unwrap();
+        v["directors"] = serde_json::json!([
+            {"role": "director-work", "portfolio": "work", "state": "idle",
+             "tab_id": 6, "zellij_session": "main", "agent": "claude"},
+            {"role": "director-home", "portfolio": "home", "state": "awaiting",
+             "agent": "kiro", "profile": "gw"}
+        ]);
+        v.to_string()
+    }
+
+    #[test]
+    fn directors_sit_above_the_repos_and_t_jumps_to_their_tab() {
+        let mut app = app_with(&with_directors(), false);
+        assert_eq!(
+            &app.overview_rows()[..3],
+            &[OvRow::Director(0), OvRow::Director(1), OvRow::Repo(0)]
+        );
+        assert_eq!(
+            app.key(Key::Char('t'), now()),
+            Some(Action::GotoTab {
+                tab_id: Some("6".into()),
+                name: "director-work".into(),
+                session: Some("main".into()),
+                worker: false,
+            })
+        );
+        // A director is in no repo: Enter stays on the overview and says so.
+        assert_eq!(app.key(Key::Enter, now()), None);
+        assert_eq!(app.view, View::Overview);
+        assert!(app.flash.is_some());
+        // The selection follows a director across a refresh by its role.
+        app.key(Key::Down, now());
+        app.offer(
+            Instant::now(),
+            Mode::Full,
+            parse(&with_directors()).unwrap(),
+            now(),
+        );
+        assert_eq!(app.selected_overview_row(), Some(OvRow::Director(1)));
+        // `!` keeps the director that waits on you, and only that one.
+        app.key(Key::Char('!'), now());
+        let rows = app.overview_rows();
+        assert!(rows.contains(&OvRow::Director(1)));
+        assert!(!rows.contains(&OvRow::Director(0)));
+    }
 
     #[test]
     fn opens_on_the_current_repo_inside_one_and_on_the_overview_outside() {

@@ -49,6 +49,8 @@
 #   aw_portfolio_repos <name>          its repos' main checkouts, one per line
 #   aw_portfolio_thresholds <name>     `<key>\t<value>\t<default|set>` per threshold
 #   aw_portfolio_history_dir <name>    where the digest keeps its daily history
+#   aw_portfolio_workspace <name>      the director's workspace (#413)
+#   aw_portfolio_handoff_file <name>   the director's handoff note (#413)
 
 # shellcheck source=lib/repo-name.sh
 source "$(dirname "${BASH_SOURCE[0]}")/repo-name.sh"
@@ -275,5 +277,16 @@ aw_portfolio_thresholds() {
 # The digest's daily history (#412): <dir>/<name>/history/<YYYY-MM-DD>.json.
 # Beside the .toml, in the directory the director of #410 works in.
 aw_portfolio_history_dir() {
-  printf '%s/%s/history' "$(aw_portfolio_dir)" "$1"
+  printf '%s/history' "$(aw_portfolio_workspace "$1")"
+}
+
+# The director's workspace (#413): <dir>/<name>/, beside the .toml. task-director
+# runs the director there; the history and the handoff note live in it.
+aw_portfolio_workspace() {
+  printf '%s/%s' "$(aw_portfolio_dir)" "$1"
+}
+
+# The director's handoff note (#413), in task-monitor-queue's handoff format.
+aw_portfolio_handoff_file() {
+  printf '%s/handoff.md' "$(aw_portfolio_workspace "$1")"
 }

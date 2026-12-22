@@ -17,6 +17,18 @@ pub struct Snapshot {
     pub generated_at: Option<String>,
     pub mode: Option<String>,
     pub repos: Vec<Repo>,
+    /// The portfolio directors' sessions (#413), above every repo.
+    pub directors: Vec<Director>,
+}
+
+/// A `director-<portfolio>` radio session (#413): the session object a PM's
+/// has, and the portfolio it directs.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Director {
+    pub portfolio: Option<String>,
+    #[serde(flatten)]
+    pub session: Session,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -309,6 +321,24 @@ mod tests {
         assert_eq!(repo.in_flight[0].tab_id.as_deref(), Some("1"));
         assert!(repo.attention.active);
         assert_eq!(repo.done.items[0].pr.as_ref().unwrap().number, Some(269));
+    }
+
+    #[test]
+    fn reads_directors_as_sessions_with_their_portfolio() {
+        let snap = parse(
+            r#"{"schema":1,"repos":[],"directors":[
+                {"role":"director-work","portfolio":"work","state":"busy","tab_id":3,"busy_stale":true}]}"#,
+        )
+        .unwrap();
+        let d = &snap.directors[0];
+        assert_eq!(d.portfolio.as_deref(), Some("work"));
+        assert_eq!(d.session.role.as_deref(), Some("director-work"));
+        assert_eq!(d.session.tab_id.as_deref(), Some("3"));
+        assert_eq!(d.session.shown_state(), Some("busy?"));
+        assert!(parse(r#"{"schema":1,"repos":[]}"#)
+            .unwrap()
+            .directors
+            .is_empty());
     }
 
     #[test]

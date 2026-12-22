@@ -165,7 +165,7 @@ _install() {
   _install
   AW_IMPL=claude-jira run "$TASK_WORK" PROJ-1
   assert_success
-  assert_output --partial "copied 8 untracked task-force file(s)"
+  assert_output --partial "copied 9 untracked task-force file(s)"
   local wt="$WORKTREE_BASE/proj-1"
   assert [ -f "$wt/.claude/settings.local.json" ]
   assert [ -f "$wt/.claude/commands/worker.md" ]

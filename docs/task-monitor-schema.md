@@ -44,6 +44,7 @@ Revisions within version 1:
 | issue | added |
 |---|---|
 | #412 | top-level `portfolio`, repo `delivery` (both with `--portfolio` only), `next.items[].queued_at`. Additive, so still `1`: task-monitor refuses any other version, and the portfolio document is the one it reads |
+| #413 | top-level `directors`, and `portfolio.handoff`. Additive |
 
 ## Top level
 
@@ -53,7 +54,8 @@ Revisions within version 1:
 | `generated_at` | ISO-8601 UTC | when this document was produced |
 | `mode` | `"full"` \| `"local"` | `local` when run with `--local` |
 | `repos` | array of repo | the current repo first, then the others by path |
-| `portfolio` | object | with `--portfolio` only: `name`, and `thresholds`, the [delivery](#delivery) thresholds in effect |
+| `portfolio` | object | with `--portfolio` only: `name`, `thresholds` (the [delivery](#delivery) thresholds in effect), and `handoff`, the previous director's note in the shape of a repo's [`handoff`](#handoff), or null (#413) |
+| `directors` | array | every `director-<portfolio>` radio session (`task-director`, #413), alias sessions left out; with `--portfolio`, that portfolio's only. Each is a [`pm`](#pm)-shaped session object (`role`, `state`, `last_heartbeat`, `busy_stale`, `tab`, `tab_id`, `zellij_session`, `agent`, `profile`, `auto_submit`, `auto_submit_until`) plus `portfolio`, its name. Empty when there is none |
 
 ## Repo
 
@@ -363,6 +365,9 @@ the counts that changed (`no change.` when none did); there is no trend line
 without a history day to compare with. Each repo's block is at most 10 lines,
 its handoff note at most 6 (the last saying how many lines were cut and where
 the rest is), and the whole digest at most 200, so a ten-repo portfolio fits.
+After the cap, so a long portfolio never pushes it out, comes the previous
+director's note (`portfolio.handoff`, #413) under a `[handoff] Note from the
+previous director` line with its role, agent and age, itself at most 20 lines.
 Every word is a snapshot field (`lib/portfolio-digest.jq`).
 
 ## The cache

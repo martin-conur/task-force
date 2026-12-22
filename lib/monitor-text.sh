@@ -123,14 +123,20 @@ tm_board_digest() {
 # The portfolio digest (#412): a --portfolio snapshot document on stdin, each
 # repo as at most <repo-cap> lines (default 10) and its PM's handoff note as at
 # most <note-cap> (default 6), the whole at most <cap> lines (default 200), so
-# a ten-repo portfolio still fits a context. The text comes from
+# a ten-repo portfolio still fits a context. Then the previous director's note
+# (#413), if there is one, as at most <director-cap> lines (default 20), after
+# the cap so a long portfolio never pushes it out. The text comes from
 # lib/portfolio-digest.jq; this only caps the whole.
 tm_portfolio_digest() {
-  local repo_cap="${1:-10}" note_cap="${2:-6}" cap="${3:-200}" lib
+  local repo_cap="${1:-10}" note_cap="${2:-6}" cap="${3:-200}" director_cap="${4:-20}" lib doc
   lib="$(dirname "${BASH_SOURCE[0]}")"
-  jq -r -L "$lib" --argjson repo_cap "$repo_cap" --argjson note_cap "$note_cap" \
-    -f "$lib/portfolio-digest.jq" | _tm_cap "$cap" \
+  doc=$(cat)
+  printf '%s\n' "$doc" | jq -r -L "$lib" --argjson repo_cap "$repo_cap" --argjson note_cap "$note_cap" \
+    --arg part digest -f "$lib/portfolio-digest.jq" | _tm_cap "$cap" \
     '… %d more line(s): run task-monitor-snapshot --portfolio <name> --local for the JSON.'
+  printf '%s\n' "$doc" | jq -r -L "$lib" --argjson repo_cap "$repo_cap" --argjson note_cap "$note_cap" \
+    --arg part handoff -f "$lib/portfolio-digest.jq" | _tm_cap "$director_cap" \
+    '  … %d more line(s): task-monitor-queue handoff show --portfolio <name> prints the whole note.'
 }
 
 # At most <cap> lines of stdin. When there are more, the last line kept is

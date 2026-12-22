@@ -1,0 +1,290 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# task-director — the director of a portfolio, in place (#413, epic #410).
+#
+# task-pm's sibling one level up. A portfolio (task-portfolio, #411) is a named
+# set of repos; its director is one agent, radio role director-<portfolio>,
+# that reads the portfolio digest (task-monitor-snapshot --portfolio, #412)
+# instead of any repo's detail. It answers "how is everything going", and never
+# acts on a repo: the /director prompt is where that is said.
+#
+# It runs in its own workspace, ${TASK_FORCE_HOME}/portfolios/<portfolio>/, not
+# in a repo, so task-init never provisions it. This script does, on every
+# launch:
+#   - the prompt: claude's .claude/commands/director.md or kiro's
+#     .kiro/agents/director.json, copied from the loadout and refreshed each
+#     time, since task-force owns them;
+#   - the radio hooks: merged into .claude/settings.json (kiro: written into
+#     the agent config), without the --repo task-init's register passes;
+#   - CLAUDE.md, importing the prompt, written the first time and then left
+#     alone: it is the user's to add to.
+# Then it takes over this tab as task-pm does (lib/role-launch.sh): one live
+# director per portfolio, the tab renamed by its own id, the earlier session
+# retired so the register is fresh and prints the digest and the handoff note.
+
+src="${BASH_SOURCE[0]}"
+while [ -L "$src" ]; do
+  dir=$(cd -P "$(dirname "$src")" && pwd)
+  src=$(readlink "$src")
+  [[ $src != /* ]] && src="$dir/$src"
+done
+BIN_DIR=$(cd -P "$(dirname "$src")" && pwd)
+AW_ROOT=$(dirname "$BIN_DIR")
+
+# shellcheck source=lib/detect-impl.sh
+source "$AW_ROOT/lib/detect-impl.sh"
+# shellcheck source=lib/portfolio.sh
+source "$AW_ROOT/lib/portfolio.sh"
+# shellcheck source=lib/kiro-launch.sh
+source "$AW_ROOT/lib/kiro-launch.sh"
+# shellcheck source=lib/zellij-tab.sh
+source "$AW_ROOT/lib/zellij-tab.sh"
+# shellcheck source=lib/profile.sh
+source "$AW_ROOT/lib/profile.sh"
+# shellcheck source=lib/role-launch.sh
+source "$AW_ROOT/lib/role-launch.sh"
+
+usage() {
+  cat <<'EOF'
+Usage: task-director <portfolio> [--agent <claude|kiro>]
+                     [--auto-submit | --no-auto-submit] [--force]
+                     [--profile <name>]
+
+Rename the current zellij tab to "director-<portfolio>" and launch the
+portfolio's director in it, from its workspace
+${TASK_FORCE_HOME:-~/.task-force}/portfolios/<portfolio>/ (created if
+missing). The director reads the portfolio digest and answers how the
+portfolio is going; it never edits a repo, dispatches a worker, starts or
+stops a PM, merges, or changes tracker state.
+
+--agent <agent>     The assistant to run it on. Without it: --impl's or
+                    AW_IMPL's assistant, else this repo's active one when run
+                    inside a task-force repo, else claude when it is on PATH,
+                    else kiro-cli.
+--auto-submit       Radio wakes addressed to the director submit themselves
+                    (CR instead of LF). Off by default, as for the PM: a wake
+                    would also submit whatever you have half-typed. Also
+                    accepted as --auto.
+--no-auto-submit    The default. Also accepted as --no-auto.
+--force             Launch even though this portfolio's director looks live
+                    in another tab. Without it task-director refuses.
+--profile <name>    Launch with profile <name> from ~/.task-force/profiles.toml.
+
+The workspace gets the director prompt (claude: .claude/commands/director.md,
+imported by CLAUDE.md; kiro: .kiro/agents/director.json) and the radio hooks,
+refreshed on every launch. CLAUDE.md is written once and then left alone, so
+add your own notes to it.
+
+A fresh start prints the portfolio digest
+(task-monitor-snapshot --portfolio <portfolio> --local --brief) and under it
+the previous director's handoff note (task-monitor-queue handoff
+--portfolio <portfolio>). The tab is renamed by its own id (#358).
+
+Background and history: docs/shell-commands.md in the task-force repo.
+EOF
+  exit "${1:-0}"
+}
+
+aw_parse_impl_flag "$@" || exit 1
+aw_parse_agent_flag || exit 1
+
+PORTFOLIO=""
+AUTO_SUBMIT=""
+FORCE=""
+PROFILE=""
+if ((${#AW_REMAINING_ARGS[@]})); then
+  set -- "${AW_REMAINING_ARGS[@]}"
+else
+  set --
+fi
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help) usage 0 ;;
+    --auto-submit|--auto)       AUTO_SUBMIT=1;  shift ;;
+    --no-auto-submit|--no-auto) AUTO_SUBMIT=""; shift ;;
+    --force) FORCE=1; shift ;;
+    --profile)
+      [[ -n "${2:-}" ]] || { echo "Error: --profile needs a profile name" >&2; exit 1; }
+      PROFILE="$2"; shift 2 ;;
+    --profile=*)
+      PROFILE="${1#--profile=}"
+      [[ -n "$PROFILE" ]] || { echo "Error: --profile needs a profile name" >&2; exit 1; }
+      shift ;;
+    -*) echo "Error: unknown argument '$1' (see task-director --help)" >&2; exit 1 ;;
+    *)
+      [[ -z "$PORTFOLIO" ]] || { echo "Error: one portfolio only, got '$PORTFOLIO' and '$1'" >&2; exit 1; }
+      PORTFOLIO="$1"; shift ;;
+  esac
+done
+
+[[ -n "$PORTFOLIO" ]] || { echo "Error: a portfolio name is required (task-portfolio list)" >&2; usage 1 >&2; }
+aw_portfolio_valid_name "$PORTFOLIO" \
+  || { echo "Error: '$PORTFOLIO' is not a portfolio name: lowercase letters, digits and dashes" >&2; exit 1; }
+# Every check fails before the tab is touched (#165 RC-6): a director that
+# renames its tab and then dies runs sessionless.
+aw_portfolio_entries "$PORTFOLIO" >/dev/null || exit 1
+
+# The assistant. A director has no repo, so there is no workflow doc to detect
+# a loadout from: --agent, then --impl / AW_IMPL, then the repo we stand in,
+# then whatever is installed.
+AGENT="$AW_PARSED_AGENT"
+if [[ -z "$AGENT" ]]; then
+  _impl="${AW_PARSED_IMPL:-${AW_IMPL:-}}"
+  if [[ -z "$_impl" ]] && _root=$(git rev-parse --show-toplevel 2>/dev/null); then
+    _impl=$(aw_resolve_impl_in "$_root" 2>/dev/null || true)
+  fi
+  AGENT="${_impl%%-*}"
+fi
+if [[ -z "$AGENT" ]]; then
+  if command -v claude >/dev/null 2>&1; then AGENT=claude
+  elif command -v kiro-cli >/dev/null 2>&1; then AGENT=kiro
+  else echo "Error: neither claude nor kiro-cli is on PATH" >&2; exit 1
+  fi
+fi
+case "$AGENT" in
+  claude|kiro) ;;
+  *) echo "Error: unknown agent '$AGENT' (claude or kiro)" >&2; exit 1 ;;
+esac
+
+# The prompt ships with every loadout of the assistant, byte-identical
+# (tools/check-drift.sh, director-prompt); any installed one will do.
+PROMPT_SRC=""
+while IFS= read -r _impl; do
+  [[ "${_impl%%-*}" == "$AGENT" ]] || continue
+  case "$AGENT" in
+    claude) _f="$AW_ROOT/$_impl/commands/director.md" ;;
+    kiro)   _f="$AW_ROOT/$_impl/agents/director.json" ;;
+  esac
+  [[ -f "$_f" ]] && { PROMPT_SRC="$_f"; break; }
+done < <(aw_all_impls)
+[[ -n "$PROMPT_SRC" ]] || { echo "Error: no $AGENT loadout under $AW_ROOT ships the director prompt" >&2; exit 1; }
+command -v jq >/dev/null 2>&1 || { echo "Error: jq is required" >&2; exit 1; }
+
+if [[ -n "$PROFILE" ]]; then
+  aw_profile_load "$PROFILE" "$AGENT" || exit 1
+fi
+
+ROLE="director-$PORTFOLIO"
+RADIO="$BIN_DIR/radio"
+TAB_ID=""
+[[ -n "${ZELLIJ:-}" ]] && TAB_ID=$(aw_zellij_own_tab_id || true)
+if [[ -z "$FORCE" ]]; then
+  aw_role_refuse_if_live "$RADIO" "$ROLE" "$TAB_ID" director "for portfolio $PORTFOLIO" \
+    "task-director $PORTFOLIO" || exit 1
+fi
+
+# ----- the workspace ---------------------------------------------------------
+
+WS=$(aw_portfolio_workspace "$PORTFOLIO")
+mkdir -p "$WS"
+
+# The register omits --repo: a director has none, and task-init's
+# `--repo $(git rev-parse …)` would expand to nothing here and swallow the
+# next flag (#229). LOADOUT=director names the session in `radio` listings.
+REGISTER_CMD="radio register --role \$TASK_FORCE_ROLE --tab \$ZELLIJ_TAB --agent $AGENT --loadout director"
+
+# Write <file> from stdin, atomically.
+_atomic() {
+  local tmp="$1.tmp.$$"
+  cat > "$tmp" && mv -f "$tmp" "$1"
+}
+
+_provision_claude() {
+  local settings="$WS/.claude/settings.json" before
+  mkdir -p "$WS/.claude/commands"
+  cp "$PROMPT_SRC" "$WS/.claude/commands/director.md"
+  if [[ ! -f "$WS/CLAUDE.md" ]]; then
+    {
+      printf '# Director workspace: %s\n\n' "$PORTFOLIO"
+      printf 'task-director wrote this file once and leaves it alone: add your own notes\n'
+      printf 'below. The director prompt it imports, .claude/commands/director.md, is\n'
+      printf 'refreshed on every launch.\n\n'
+      printf '@.claude/commands/director.md\n'
+    } | _atomic "$WS/CLAUDE.md"
+  fi
+  # The same hooks task-init merges into a repo (radio-hook-cmds), but the
+  # register's, and the same rule: a radio entry already there is kept, so a
+  # user's own hooks and edits survive. The allow-list is the director's
+  # reads; everything else stays confirmation-gated.
+  [[ -f "$settings" ]] || printf '{}\n' > "$settings"
+  before=$(cat "$settings")
+  printf '%s\n' "$before" | jq --arg sess "$REGISTER_CMD" '
+    def add_radio(arr; cmd):
+      if (arr // []) | any((.hooks // []) | any((.command // "") | startswith("radio "))) then arr
+      else (arr // []) + [{hooks: [{type: "command", command: cmd}]}] end;
+    def add_radio_matcher(arr; m; cmd):
+      if (arr // []) | any(((.matcher // "") == m) and ((.hooks // []) | any((.command // "") | startswith("radio ")))) then arr
+      else (arr // []) + [{matcher: m, hooks: [{type: "command", command: cmd}]}] end;
+    .hooks //= {}
+    | .hooks.SessionStart      = add_radio(.hooks.SessionStart;      $sess)
+    | .hooks.UserPromptSubmit  = add_radio(.hooks.UserPromptSubmit;  "radio prompt-hook")
+    | .hooks.Stop              = add_radio(.hooks.Stop;              "radio stop-hook")
+    | .hooks.SessionEnd        = add_radio(.hooks.SessionEnd;        "radio unregister")
+    | .hooks.PermissionRequest = add_radio(.hooks.PermissionRequest; "radio awaiting")
+    | .hooks.PreToolUse        = add_radio_matcher(.hooks.PreToolUse; "AskUserQuestion"; "radio awaiting")
+    | .hooks.PreToolUse        = add_radio_matcher(.hooks.PreToolUse; "ExitPlanMode"; "radio awaiting")
+    | .hooks.PreToolUse        = add_radio_matcher(.hooks.PreToolUse; "Bash"; "radio bash-guard")
+    | .hooks.PostToolUse       = add_radio(.hooks.PostToolUse;       "radio busy")
+    | .permissions //= {}
+    | .permissions.allow = ((.permissions.allow // []) + [
+        "Read", "Grep", "Glob",
+        "Bash(radio *)",
+        "Bash(task-monitor-snapshot *)",
+        "Bash(task-portfolio list)",
+        "Bash(task-portfolio show *)",
+        "Bash(task-monitor-queue handoff *)",
+        "Bash(gh pr list *)", "Bash(gh pr view *)",
+        "Bash(gh issue list *)", "Bash(gh issue view *)"
+      ] | unique)' | _atomic "$settings"
+}
+
+_provision_kiro() {
+  mkdir -p "$WS/.kiro/agents"
+  # The agent config is task-force's, so it is rewritten whole, hooks included.
+  jq --arg spawn "$REGISTER_CMD" '
+    .hooks = {
+      agentSpawn:       [{command: $spawn}],
+      userPromptSubmit: [{command: "radio busy"}],
+      stop:             [{command: "radio ready"}],
+      postToolUse:      [{command: "radio heartbeat"}],
+      preToolUse:       [{matcher: "shell", command: "radio bash-guard"}]
+    }' "$PROMPT_SRC" | _atomic "$WS/.kiro/agents/director.json"
+}
+
+case "$AGENT" in
+  claude) _provision_claude ;;
+  kiro)   _provision_kiro ;;
+esac
+
+# ----- the takeover ----------------------------------------------------------
+
+cd "$WS"
+aw_role_retire "$RADIO" "$ROLE"
+aw_role_rename_tab "$TAB_ID" "$ROLE" task-director
+
+export TASK_FORCE_ROLE="$ROLE"
+export ZELLIJ_TAB="$ROLE"
+# As task-pm: the register hook persists this, and an inherited value must not
+# turn on an opt-in the user did not give.
+if [[ -n "$AUTO_SUBMIT" ]]; then
+  export TASK_FORCE_AUTO_SUBMIT=1
+else
+  export TASK_FORCE_AUTO_SUBMIT=0
+fi
+if [[ -n "$PROFILE" ]]; then
+  aw_profile_export
+else
+  unset TASK_FORCE_PROFILE
+fi
+_model=()
+[[ -n "${AW_PROFILE_MODEL:-}" ]] && _model=(--model "$AW_PROFILE_MODEL")
+case "$AGENT" in
+  # No `/director` argument: CLAUDE.md already imports the prompt, so passing
+  # it too would load it twice, and the import is what survives a /clear.
+  claude) exec claude ${_model[@]+"${_model[@]}"} ;;
+  kiro)
+    _ui=()
+    [[ -n "$(aw_kiro_ui_flag)" ]] && _ui=(--tui)
+    exec kiro-cli chat --agent director --model "${TASK_WORK_MODEL:-$AW_KIRO_DEFAULT_MODEL}" ${_ui[@]+"${_ui[@]}"} ;;
+esac

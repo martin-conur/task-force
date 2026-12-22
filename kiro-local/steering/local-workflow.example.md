@@ -102,6 +102,7 @@ One line per command. Each command's `--help` is its reference, and
 - `task-monitor` / `task-monitor-snapshot` — the board, live / as JSON
 - `task-monitor-queue [set|add|rm|clear|handoff]` — the PM's Next queue and handoff note
 - `task-portfolio [list|show|add|rm]` — named sets of repos; `task-monitor --portfolio <name>` shows one
+- `task-director <portfolio>` — this tab becomes the portfolio's director: reads its repos' digests, acts on none
 - `task-board` — regenerate `tasks/_board.md` from the task files
 
 After a merge, delete only the remote branch (`git push origin --delete task/<slug>`),

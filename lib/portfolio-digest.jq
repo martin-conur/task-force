@@ -2,7 +2,8 @@
 # the director's starting picture of a whole portfolio (epic #410).
 #
 # Input: one snapshot document from a --portfolio run, so every repo carries
-# `delivery`, and `--argjson repo_cap N --argjson note_cap N`. Output: raw
+# `delivery`, `--argjson repo_cap N --argjson note_cap N`, and `--arg part
+# digest|handoff`: the digest, or the previous director's note (#413). Output: raw
 # lines. Each repo's block (PM, counts, signals, trend) is at most <repo_cap>
 # lines and its handoff note at most <note_cap>; tm_portfolio_digest in
 # lib/monitor-text.sh caps the whole. Every value is a snapshot field: nothing
@@ -25,7 +26,16 @@ def trend_metrics:
 
 .generated_at as $now
 | (.portfolio.thresholds // {}) as $t
-| "[portfolio] \(.portfolio.name // "?"): \(plural(.repos | length; "repo")), "
+| if $part == "handoff" then
+    # The previous director's note (#413), task-monitor-queue handoff write
+    # --portfolio, with its age: what a fresh director start prints last.
+    (.portfolio.handoff // empty)
+    | "[handoff] Note from the previous director"
+      + ([.agent, .role] | map(select(. != null and . != "")) | if length > 0 then " (\(join(", ")))" else "" end)
+      + (if .written_at then ", written \(age(.written_at; $now)) ago (\(.written_at))" else "" end) + ":",
+      (.text | split("\n")[] | if . == "" then "" else "  " + . end)
+  else
+  "[portfolio] \(.portfolio.name // "?"): \(plural(.repos | length; "repo")), "
   + (if .mode == "local" then "read from disk with no forge call" else "PR state fresh from the forge" end)
   + ", at \($now).",
   "Thresholds: in review \($t.review_days)d · idle \($t.idle_hours)h · no merge \($t.drought_days)d · queued \($t.queue_days)d.",
@@ -60,3 +70,4 @@ def trend_metrics:
             + (if .written_at then ", written \(age(.written_at; $now)) ago" else "" end) + ":",
             (.text | split("\n")[] | if . == "" then "" else "  " + . end) ]
           | cap($note_cap; ": task-monitor-queue handoff show --repo \($r.root)") | .[] ) )
+  end

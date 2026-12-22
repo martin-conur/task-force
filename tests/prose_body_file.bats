@@ -182,7 +182,7 @@ all_prompts() {
     "$REPO_ROOT_REAL"/kiro-notion/agents/*.json
 }
 
-@test "the sweep below covers all 32 shipped prompts — 20 markdown + 12 kiro JSON" {
+@test "the sweep below covers all 40 shipped prompts — 25 markdown + 15 kiro JSON" {
   # Load-bearing: the negative assertions that follow are globs in a loop, so a
   # glob that matched nothing would pass them vacuously. It is also the exact
   # shape of the trap in this bug — `grep -rn -- '-b "'` finds the 20 markdown
@@ -193,9 +193,10 @@ all_prompts() {
   all=$(all_prompts | wc -l | tr -d ' ')
   md=$(all_prompts | grep -c '\.md$')
   json=$(all_prompts | grep -c '\.json$')
-  assert_equal "$all" 32
-  assert_equal "$md" 20
-  assert_equal "$json" 12
+  # The director prompt (#413) made it five roles: 25 markdown, 15 JSON.
+  assert_equal "$all" 40
+  assert_equal "$md" 25
+  assert_equal "$json" 15
   # Every path resolved to a real file (an unexpanded glob would count as 1).
   local f
   while read -r f; do assert [ -f "$f" ]; done < <(all_prompts)

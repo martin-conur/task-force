@@ -702,6 +702,23 @@ A portfolio lives outside every repo, in `$TASK_FORCE_HOME/portfolios/<name>.tom
 
 **The portfolio digest** (#412, phase 2 of #410). `task-monitor-snapshot --portfolio work --brief` answers "how is everything going, what is slipping?" in at most 10 lines per repo: whether its PM is live, how much is in flight and next, how many PRs merged in the last 24 hours and 7 days, its **delivery signals**, a trend line, and then its PM's handoff note in at most 6 lines. The whole digest is capped at 200 lines, so a ten-repo portfolio still fits one context. "Behind" means activity only, never a due date. A signal fires for a PR in review over 3 days, an in-flight worker idle or awaiting over 24 hours (or gone: a stale heartbeat cannot tell), a non-empty queue or backlog with no live PM, nothing merged in 7 days while work is in flight or queued, a PR merged in the last 7 days whose `Closes #N` issue is still open (gh only), and a queue item waiting over 7 days and never dispatched. A `[signals]` table in the portfolio's toml overrides any of those thresholds (`task-portfolio --help`). Each full run records the day's counts and signals in `$TASK_FORCE_HOME/portfolios/<name>/history/<date>.json`, and the trend line compares with the oldest day of the last week, for example `merged 7d: 5 → 1 · stale PRs: 0 → 3`. `--local` reads that history but never writes it. Without `--brief`, the same data is in the JSON, under each repo's `delivery` ([schema](docs/task-monitor-schema.md#delivery)).
 
+## Running several projects: the director
+
+One PM per repo works well, and `task-pm --also` covers two related repos. Someone running several *unrelated* projects needs a seat above them that answers "how is everything going, what is slipping, was X delivered?" without loading every project's detail into one context. That is the **director** (#413, phase 3 of #410): one agent per [portfolio](#task-portfolio--named-sets-of-repos), which reads the portfolio digest and nothing more unless you ask.
+
+```bash
+task-portfolio add work ~/gits/api ~/gits/web
+task-director work            # this tab becomes director-work
+```
+
+- **It reads, it does not act.** The `/director` prompt answers from the digest, ranks priorities across the repos, and drills into one repo (`task-monitor-snapshot --repo`, `gh` reads) only when asked. It never edits a repo, dispatches a worker, starts or stops a PM, merges, or changes tracker state: when something needs doing it tells you which PM should do it.
+- **Its own workspace.** It runs in `$TASK_FORCE_HOME/portfolios/<portfolio>/`, not in a repo. `task-director` refreshes the prompt and the radio hooks there on every launch (claude: `.claude/commands/director.md` and `.claude/settings.json`; kiro: `.kiro/agents/director.json`), and writes a `CLAUDE.md` importing the prompt once, then leaves it to you.
+- **A start like the PM's.** A fresh start prints the portfolio digest (`--local`, no forge call) and under it the previous director's handoff note. Asked to hand off, the director writes one with `task-monitor-queue handoff write --portfolio <portfolio>`.
+- **`task-pm`'s conventions.** Radio role `director-<portfolio>`, the tab renamed by its own id, one live director per portfolio (`--force` to take over), `--auto-submit`, `--profile`, `--agent`.
+- **On the board.** `task-monitor`'s overview lists directors above the repos, and `t` jumps to one's tab.
+
+Directives from the director to a repo PM, and escalations back, are phase 4 of #410. Details in [`docs/shell-commands.md`](docs/shell-commands.md#task-director).
+
 ## `task-monitor` — the board, live
 
 `task-monitor` is the terminal front end over that JSON (Rust + ratatui, in [`monitor/`](monitor/)). Inside a repo it opens on that repo's view; outside one, or with `--all`, on the overview of every repo radio knows about. With `--portfolio <name>` the overview holds only that [portfolio](#task-portfolio--named-sets-of-repos)'s repos.

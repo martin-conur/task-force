@@ -12,7 +12,7 @@ load helpers/common
 INDEXED=(
   task-work task-done task-recreate-worker task-reviewer task-pm task-config
   task-init task-remove ci-guard task-monitor task-monitor-snapshot
-  task-monitor-queue task-portfolio
+  task-monitor-queue task-portfolio task-director
 )
 
 @test "the Shell Commands section is under 2 KB in every workflow doc" {
@@ -70,7 +70,7 @@ INDEXED=(
   local h
   for h in task-work task-done task-recreate-worker task-config 'task-config profile' \
            'task-init --local-only' 'task-init --set' task-remove ci-guard \
-           task-monitor-snapshot task-monitor task-monitor-queue task-portfolio; do
+           task-monitor-snapshot task-monitor task-monitor-queue task-portfolio task-director; do
     grep -qE "^##+ $h\$" "$SHELL_COMMANDS_DOC" || { echo "no heading for $h"; return 1; }
   done
   grep -qx '## Loadout differences' "$SHELL_COMMANDS_DOC"

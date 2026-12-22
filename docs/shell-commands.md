@@ -676,6 +676,73 @@ it with the oldest day of the last 7, today left out, and lists the counts that
 moved: `Trend since 2026-12-14: merged 7d: 5 → 1 · stale PRs: 0 → 3`. Nothing
 prunes old days.
 
+## task-director
+
+`task-director <portfolio>` — the director of a portfolio, in this tab (#413,
+phase 3 of #410)
+
+One PM per repo keeps the detail. The director sits a level up, over a
+[portfolio](#task-portfolio), and sees only summaries: it answers "how is
+everything going, what is slipping, was X delivered" and ranks priorities
+across the repos, from the portfolio digest. It never edits a repo, dispatches
+a worker, starts or stops a PM, merges, or changes tracker state; when
+something needs doing, it says which PM should do it. It drills into one repo
+(`task-monitor-snapshot --repo <path>`, `gh` reads) only when asked.
+
+```bash
+task-portfolio add work ~/gits/api ~/gits/web
+task-director work                     # this tab becomes director-work
+task-director work --agent kiro        # on kiro
+task-director work --force             # over a director live in another tab
+```
+
+It follows `task-pm`'s conventions, through the same `lib/role-launch.sh`:
+radio role `director-<portfolio>`, the tab renamed by its own id (#358), one
+live director per portfolio (refused unless `--force`; a session live in this
+tab is a handoff and goes through), the earlier session retired so the
+register is fresh, `--auto-submit` (off by default), `--profile`, `--agent`.
+With no `--agent` it takes `--impl` / `AW_IMPL`'s assistant, else the active
+one of the repo it is run in, else `claude` when it is on PATH, else
+`kiro-cli`.
+
+**The workspace** is `$TASK_FORCE_HOME/portfolios/<portfolio>/`, beside the
+portfolio's toml and history, created if missing. task-init never runs there,
+so `task-director` provisions it on every launch:
+
+- claude: `.claude/commands/director.md` (the `/director` prompt, refreshed),
+  and the radio hooks merged into `.claude/settings.json` (a radio entry
+  already there is kept, as task-init does). `CLAUDE.md` imports the prompt;
+  it is written the first time and then left alone, so add your own notes to
+  it. The agent starts with no `/director` argument, since the import already
+  loads the prompt, and survives a `/clear`.
+- kiro: `.kiro/agents/director.json`, the loadout's config with the radio
+  hooks written in, rewritten whole each launch.
+
+The register hook passes no `--repo`: a director has none, and task-init's
+`--repo $(git rev-parse …)` would expand to nothing there and swallow the next
+flag (#229). The session's `LOADOUT=` is `director`.
+
+**The start.** A fresh `director-<portfolio>` register prints
+`task-monitor-snapshot --portfolio <portfolio> --local --brief` (no forge call;
+the director refreshes with a full run) and under it the previous director's
+handoff note with its age, capped at 20 lines. `TASK_FORCE_NO_PM_DIGEST=1`
+turns it off, as for the PM.
+
+**The handoff note** is per portfolio, in the PM's format:
+`task-monitor-queue handoff write|show|clear --portfolio <portfolio>` keeps it
+at `$TASK_FORCE_HOME/portfolios/<portfolio>/handoff.md`, with role
+`director-<portfolio>`. No repo is needed. The director writes one only when
+asked.
+
+**In task-monitor**, every director session is in the snapshot's top-level
+`directors` (with `--portfolio`, only that portfolio's), and the overview
+lists them above the repos; `t` jumps to one's tab, and `!` keeps a director
+that is `awaiting` you.
+
+The `/director` prompt ships with every loadout (`commands/director.md`,
+`agents/director.json`), so task-init installs it into repos too; it is one
+region, `director-prompt`, drift-guarded across all of them.
+
 ## Handing the PM off (task-pm, task-monitor-queue handoff)
 
 **Handing the PM off** (#301) — from claude to kiro and back, or to a fresh PM on

@@ -101,9 +101,9 @@ LA_AW_ROOT="$(dirname "$_LA_LIB_DIR")"
 # The role files task-init installs. Enumerated by name rather than globbed:
 # `.claude/commands/` and `.kiro/agents/` are shared directories, and a command
 # or agent of the user's own sitting beside ours is not ours to delete. (The
-# kiro local/notion loadouts ship only three of the four — a name that is not
+# kiro local/notion loadouts ship only three of the five — a name that is not
 # there is skipped, not an error.)
-LA_ROLES=(pm planner worker reviewer)
+LA_ROLES=(pm planner worker reviewer director)
 
 # The inert .kiro/hooks/*.json files task-init wrote before #218, when it
 # believed kiro-cli read that directory. Removed here for the same reason the

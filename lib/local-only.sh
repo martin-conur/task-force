@@ -81,7 +81,7 @@ _tf_exclude_file() {
 tf_local_only_patterns() {
   local tracker="${1##*-}" role
   printf '%s\n' /CLAUDE.local.md /.claude/settings.local.json "/.claude/$tracker-workflow.md"
-  for role in pm planner worker reviewer; do
+  for role in pm planner worker reviewer director; do
     printf '/.claude/commands/%s.md\n' "$role"
   done
   # The on-demand skills (#398), as files rather than their directories so

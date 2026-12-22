@@ -48,6 +48,7 @@ GROUPS_DEFAULT=(
   "reviewer-contract|reviewer-destruct-summary|.claude/commands/reviewer.md claude-gh/commands/reviewer.md claude-jira/commands/reviewer.md claude-local/commands/reviewer.md claude-notion/commands/reviewer.md kiro-gh/agents/reviewer.json kiro-local/agents/reviewer.json kiro-notion/agents/reviewer.json"
   "reviewer-contract|reviewer-pin-sha|.claude/commands/reviewer.md claude-gh/commands/reviewer.md claude-jira/commands/reviewer.md claude-local/commands/reviewer.md claude-notion/commands/reviewer.md kiro-gh/agents/reviewer.json kiro-local/agents/reviewer.json kiro-notion/agents/reviewer.json"
   "reviewer-contract|reviewer-post-radio-destruct|.claude/commands/reviewer.md claude-gh/commands/reviewer.md claude-jira/commands/reviewer.md claude-local/commands/reviewer.md claude-notion/commands/reviewer.md kiro-gh/agents/reviewer.json kiro-local/agents/reviewer.json kiro-notion/agents/reviewer.json"
+  "director-prompt|director-prompt|.claude/commands/director.md claude-gh/commands/director.md claude-jira/commands/director.md claude-local/commands/director.md claude-notion/commands/director.md kiro-gh/agents/director.json kiro-local/agents/director.json kiro-notion/agents/director.json"
 )
 # endregion:default-manifest
 

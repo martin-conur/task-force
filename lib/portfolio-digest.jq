@@ -1,0 +1,62 @@
+# The portfolio digest (#412): `task-monitor-snapshot --portfolio NAME --brief`,
+# the director's starting picture of a whole portfolio (epic #410).
+#
+# Input: one snapshot document from a --portfolio run, so every repo carries
+# `delivery`, and `--argjson repo_cap N --argjson note_cap N`. Output: raw
+# lines. Each repo's block (PM, counts, signals, trend) is at most <repo_cap>
+# lines and its handoff note at most <note_cap>; tm_portfolio_digest in
+# lib/monitor-text.sh caps the whole. Every value is a snapshot field: nothing
+# here derives task-force state of its own.
+
+include "monitor-common";
+
+# At most <n> lines; past that, the last one kept says how many were cut.
+def cap($n; $more):
+  if length > $n then (length - $n + 1) as $k | .[:$n - 1] + ["  … \($k) more line(s)\($more)"]
+  else . end;
+
+def plural($n; $w): "\($n) \($w)\(if $n == 1 then "" else "s" end)";
+
+# The trend's metrics, in the order they print.
+def trend_metrics:
+  [["in_flight", "in flight"], ["next", "next"], ["merged_7d", "merged 7d"],
+   ["stale_prs", "stale PRs"], ["idle_workers", "idle workers"],
+   ["open_after_merge", "open after merge"], ["stale_queue", "stale queue"]];
+
+.generated_at as $now
+| (.portfolio.thresholds // {}) as $t
+| "[portfolio] \(.portfolio.name // "?"): \(plural(.repos | length; "repo")), "
+  + (if .mode == "local" then "read from disk with no forge call" else "PR state fresh from the forge" end)
+  + ", at \($now).",
+  "Thresholds: in review \($t.review_days)d · idle \($t.idle_hours)h · no merge \($t.drought_days)d · queued \($t.queue_days)d.",
+  ( .repos[]
+    | . as $r
+    | (.delivery // {}) as $d
+    | "",
+      ( [ "== \(.name) (\(.loadout // "not initialized")) ==",
+          ( "PM: "
+            + (if .pm.alias_of != null then "via \(.pm.alias_of)" + (if $d.pm_live then "" else ", not live" end)
+               elif .pm.state == null then "no session"
+               elif $d.pm_live then "live (\(.pm.state), heard from \(age(.pm.last_heartbeat; $now) // "?") ago)"
+               else "not live (\(.pm.state), last heard \(age(.pm.last_heartbeat; $now) // "?") ago)" end) ),
+          ( "Work: \(.in_flight | length) in flight · \(.next.items | length) next"
+            + (if .next.source == "queue" then " (PM queue)" elif .next.source == "tracker" then " (tracker backlog)" else "" end)
+            + (if $d.merges == null then " · merges unknown (the forge has not answered)"
+               else " · merged \($d.merges.last_24h) in 24h, \($d.merges.last_7d) in 7d" end)
+            + (if .forge.stale and .forge.fetched_at != null then " · PR state \(age(.forge.fetched_at; $now)) old" else "" end) ),
+          ( if (($d.signals // []) | length) == 0 then "Signals: none."
+            else ($d.signals[] | "⚠ " + (.text | clip(160))) end ),
+          ( $d.trend // empty
+            | .counts as $prior
+            | [trend_metrics[] | . as [$k, $w]
+               | ($prior[$k]) as $a | ($d.counts[$k]) as $b
+               | select($a != null and $b != null and $a != $b)
+               | "\($w): \($a) → \($b)"] as $changes
+            | "Trend since \(.since): " + (if ($changes | length) == 0 then "no change." else ($changes | join(" · ")) end) )
+        ] | cap($repo_cap; "") | .[] ),
+      ( .handoff // empty
+        | [ "Handoff"
+            + ([.role, .agent] | map(select(. != null and . != "")) | if length > 0 then " (\(join(", ")))" else "" end)
+            + (if .written_at then ", written \(age(.written_at; $now)) ago" else "" end) + ":",
+            (.text | split("\n")[] | if . == "" then "" else "  " + . end) ]
+          | cap($note_cap; ": task-monitor-queue handoff show --repo \($r.root)") | .[] ) )

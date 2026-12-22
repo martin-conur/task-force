@@ -238,3 +238,64 @@ $T/gits/c"
   tp list
   assert_output --regexp '^bad +unreadable'
 }
+
+# ----- [signals] thresholds (#412) ----------------------------------------------
+
+thresholds_of() {
+  run /bin/bash -c 'set -euo pipefail; source "$1"; aw_portfolio_thresholds "$2"' _ "$REPO_ROOT_REAL/lib/portfolio.sh" "$1"
+}
+
+@test "thresholds: the defaults with no [signals] table; a set key overrides only itself" {
+  mkrepo "$T/gits/a"
+  tp add work "$T/gits/a"
+  thresholds_of work
+  assert_success
+  assert_output "$(printf 'review_days\t3\tdefault\nidle_hours\t24\tdefault\ndrought_days\t7\tdefault\nqueue_days\t7\tdefault')"
+  printf '\n[signals]\n# fast-moving\nqueue_days = 2   # two days\n' >> "$TASK_FORCE_HOME/portfolios/work.toml"
+  thresholds_of work
+  assert_success
+  assert_line --index 3 "$(printf 'queue_days\t2\tset')"
+  assert_line --index 0 "$(printf 'review_days\t3\tdefault')"
+  repos_of work
+  assert_success
+  assert_output "$T/gits/a"
+}
+
+@test "thresholds: an unknown key, a value that is not a whole number, a table before repos or another table are refused" {
+  mkdir -p "$TASK_FORCE_HOME/portfolios"
+  local f="$TASK_FORCE_HOME/portfolios/w.toml"
+  printf 'repos = []\n[signals]\nsoon = 1\n' > "$f"
+  thresholds_of w
+  assert_failure
+  assert_output --partial "unknown threshold soon"
+  printf 'repos = []\n[signals]\nqueue_days = 1.5\n' > "$f"
+  thresholds_of w
+  assert_failure
+  assert_output --partial "queue_days must be a whole number"
+  printf '[signals]\nqueue_days = 1\nrepos = []\n' > "$f"
+  repos_of w
+  assert_failure
+  assert_output --partial "[signals] goes after the repos array"
+  printf 'repos = []\n[owner]\nname = "x"\n' > "$f"
+  repos_of w
+  assert_failure
+  assert_output --partial "unknown table"
+}
+
+@test "add and rm keep a hand-written [signals] table; show prints the thresholds" {
+  mkrepo "$T/gits/a"
+  mkrepo "$T/gits/b"
+  tp add work "$T/gits/a"
+  printf '\n[signals]\nreview_days = 5  # slow reviews\n' >> "$TASK_FORCE_HOME/portfolios/work.toml"
+  tp add work "$T/gits/b"
+  assert_success
+  tp rm work "$T/gits/a"
+  assert_success
+  run grep -c 'review_days = 5  # slow reviews' "$TASK_FORCE_HOME/portfolios/work.toml"
+  assert_output 1
+  repos_of work
+  assert_output "$T/gits/b"
+  tp show work
+  assert_success
+  assert_line "  signals: review_days=5 (set) idle_hours=24 drought_days=7 queue_days=7"
+}

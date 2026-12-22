@@ -193,6 +193,96 @@ def status($pr; $last_review; $has_reviewer):
          text: "❓ \($awaiting | map(.slug) | join(", ")) \(if ($awaiting | length) > 1 then "are" else "is" end) asking"}]
      else [] end) ) as $signals
 
+# --- delivery (#412): only with --portfolio, when $delivery holds the
+# thresholds. "Behind" is activity only: every signal is a stall read from data
+# already joined above, and none is a due date.
+| def secs_since($t): ($now | fromdateiso8601) - ($t | fromdateiso8601);
+  def days_ago($t): secs_since($t) / 86400 | floor;
+  def hours_ago($t): secs_since($t) / 3600 | floor;
+  def label_of: .label // .ref // .slug // "?";
+  # Live: a session whose heartbeat (the primary's, for an --also alias) is
+  # younger than an hour, radio's own "looks dead" line.
+  ($S[$pm_role] // null) as $pm_s
+| (if $alias_of != null then $S[$alias_of] // null else $pm_s end) as $pm_hb
+| ($pm_s != null and ($pm_hb != null) and ($pm_hb.LAST_HEARTBEAT | fresh($now))) as $pm_live
+| (if $delivery == null then null else
+    ($delivery.review_days * 86400) as $review_s
+    | ($delivery.idle_hours * 3600) as $idle_s
+    | ($delivery.drought_days * 86400) as $drought_s
+    | ($delivery.queue_days * 86400) as $queue_s
+    # Merges of any PR, from the forge's merged index (its last 50).
+    | (if $merged == null then null else
+         [$merged[] | .mergedAt | select(. != null)] as $at
+         | {last_24h: ([$at[] | select(secs_since(.) <= 86400)] | length),
+            last_7d: ([$at[] | select(secs_since(.) <= 7 * 86400)] | length),
+            last_at: ($at | max)}
+       end) as $merges
+    # In review: an open PR with a review intent on radio, since its first.
+    | ([$msgs[] | select(.pr != null) | select(.intent | among(review_intents))]
+       | group_by(.pr)
+       | map(sort_by(msg_order))
+       | map(select(last.intent != "approved-and-merged") | {pr: .[0].pr, since: .[0].created_at})
+       | map(select(pr_open(.pr)) | select(secs_since(.since) > $review_s))
+       | map({number: (.pr | tonumber? // null), since, days: days_ago(.since)})) as $stale_prs
+    | ([$in_flight[] | select(.session != null)
+        | select(.session.state == "idle" or .session.state == "awaiting")
+        | select(.session.last_heartbeat != null and secs_since(.session.last_heartbeat) > $idle_s)
+        | {slug, label: .label, state: .session.state, since: .session.last_heartbeat,
+           hours: hours_ago(.session.last_heartbeat)}]) as $idle
+    | (($next_items | length) > 0 and ($pm_live | not)) as $no_pm
+    # A repo that has never merged a PR is not judged: how long it has gone
+    # without one is unknown, and a new repo would light up at once.
+    | ((($in_flight | length) > 0 or ($next_items | length) > 0) and $merges != null
+       and $merges.last_at != null and secs_since($merges.last_at) > $drought_s) as $drought
+    # Every delivering PR merged within drought_days ($delivered), not only
+    # Done's window: an older merge can still have left its issue open.
+    | (if $open_numbers == null then [] else
+         [$delivered[] | select(.number != null and (.number | among($open_numbers)))
+          | {number, label: .label, pr: .pr.number, merged_at}]
+       end) as $open_after
+    | (if $next_source != "queue" then [] else
+         [$next_items[] | select(.queued_at != null and secs_since(.queued_at) > $queue_s)
+          | {ref, label: .label, queued_at, days: days_ago(.queued_at)}]
+       end) as $stale_queue
+    | ( (if ($stale_prs | length) > 0 then
+           [{kind: "pr-review-stale", prs: $stale_prs,
+             text: "in review over \($delivery.review_days)d: \($stale_prs | map("PR #\(.number) (\(.days)d)") | join(", "))"}]
+         else [] end)
+      + (if ($idle | length) > 0 then
+           [{kind: "worker-idle", workers: $idle,
+             text: "idle or gone over \($delivery.idle_hours)h: \($idle | map("\(.slug) (\(.hours)h, \(.state))") | join(", "))"}]
+         else [] end)
+      + (if $no_pm then
+           [{kind: "no-live-pm", next: ($next_items | length),
+             text: ("\($next_items | length) next and no live PM"
+                    + (if $pm_s == null then " (no session)"
+                       elif ($pm_hb.LAST_HEARTBEAT // null) != null then " (last heard \(hours_ago($pm_hb.LAST_HEARTBEAT))h ago)"
+                       else "" end))}]
+         else [] end)
+      + (if $drought then
+           [{kind: "merge-drought", last_merged_at: $merges.last_at,
+             text: "nothing merged in \(days_ago($merges.last_at))d, with \($in_flight | length) in flight and \($next_items | length) next"}]
+         else [] end)
+      + (if ($open_after | length) > 0 then
+           [{kind: "merged-issue-open", items: $open_after,
+             text: "merged but still open: \($open_after | map("\(label_of) (PR #\(.pr))") | join(", "))"}]
+         else [] end)
+      + (if ($stale_queue | length) > 0 then
+           [{kind: "queue-stale", items: $stale_queue,
+             text: "queued over \($delivery.queue_days)d, never dispatched: \($stale_queue | map("\(label_of) (\(.days)d)") | join(", "))"}]
+         else [] end) ) as $dsignals
+    | {thresholds: $delivery,
+       pm_live: $pm_live,
+       merges: $merges,
+       counts: {in_flight: ($in_flight | length), next: ($next_items | length),
+                merged_24h: $merges.last_24h, merged_7d: $merges.last_7d,
+                stale_prs: ($stale_prs | length), idle_workers: ($idle | length),
+                open_after_merge: ($open_after | length), stale_queue: ($stale_queue | length)},
+       signals: $dsignals,
+       # Filled by bin/task-monitor-snapshot from the portfolio's history.
+       trend: null}
+  end) as $delivery_obj
+
 | {
     name: $name,
     root: $root,
@@ -225,3 +315,4 @@ def status($pr; $last_review; $has_reviewer):
     # write` and kept until the next one replaces it.
     handoff: ($handoff[0] // null)
   }
+  + (if $delivery_obj == null then {} else {delivery: $delivery_obj} end)

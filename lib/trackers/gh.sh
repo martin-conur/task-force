@@ -125,6 +125,15 @@ aw_tracker_pr_item() {
     '{ref: ($n | tostring), label: ("#" + ($n | tostring)), number: $n, title: null, description: null, url: null}'
 }
 
+# Open issues, by number (#412). `gh issue list` caps at --limit; an open issue
+# past it reads as closed, which only ever hides a signal, never invents one.
+aw_tracker_open_numbers() {
+  local json
+  json=$(cd "$1" 2>/dev/null && gh issue list --state open --limit 1000 --json number 2>/dev/null) || return 1
+  [[ -n "$json" ]] || return 1
+  printf '%s' "$json" | jq -c '[.[].number]'
+}
+
 # Open project items in none of the three configured statuses (in progress / in
 # review / done), read from the workflow doc rather than added as new settings
 # (#272): the doc already names the project and all three statuses. Compared

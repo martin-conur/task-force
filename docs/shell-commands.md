@@ -504,6 +504,7 @@ or summarise any of it.
 task-monitor-snapshot --json            # this repo
 task-monitor-snapshot --all             # every repo radio knows about
 task-monitor-snapshot --portfolio work  # only portfolio work's repos (task-portfolio, below)
+task-monitor-snapshot --portfolio work --brief  # the portfolio digest, with delivery signals (below)
 task-monitor-snapshot --local           # no forge calls: disk + the last full run's cache
 ```
 
@@ -570,6 +571,9 @@ item. `set` keeps the note of a ref that stays queued; `--note <ref>=` clears
 it. `--note` splits on the first `=`, so a ref that contains `=` cannot take a
 note.
 
+Each write also keeps `queue.since` beside the queue: when each ref was first
+queued, for the portfolio digest's `queue-stale` signal (#412).
+
 `--title <ref>=<text>` gives a queued item its short name (#306), for trackers
 the shell cannot read: on jira and notion a queued row has no title of its own.
 The PM passes the name it already knows from the conversation, never fetching
@@ -624,6 +628,53 @@ cloned later. `lib/portfolio.sh` is the one resolver, sourced by
 `not initialized` where task-init has not run. In the snapshot a member with
 no radio session is described like any repo, with a `pm` whose `state` is
 `null`.
+
+### The portfolio digest and delivery signals
+
+`task-monitor-snapshot --portfolio <name> --brief` (#412, phase 2 of #410) is
+the director's starting picture, readable by a human too. Per repo, in at most
+10 lines: whether the PM is live (a session heard from within the hour, radio's
+"looks dead" line), in flight, next, merges in the last 24h and 7d, each
+delivery signal, and a trend line; then its PM's handoff note in at most 6
+lines. The whole digest stops at 200 lines. Every value is a snapshot field,
+and the JSON form carries the same data under each repo's `delivery`.
+
+"Behind" means activity only: no due dates, milestones or goals. The signals:
+
+| signal | fires when | threshold (default) |
+|---|---|---|
+| `pr-review-stale` | an open PR's first review intent on radio is older than the threshold | `review_days` (3) |
+| `worker-idle` | an in-flight worker has sat `idle` or `awaiting` longer than the threshold, or its tab is gone: a stale heartbeat cannot tell the two apart | `idle_hours` (24) |
+| `no-live-pm` | Next (queue or backlog) is not empty and the PM is not live | |
+| `merge-drought` | work is in flight or next and the last merge is older than the threshold; a repo that never merged is not judged | `drought_days` (7) |
+| `merged-issue-open` | a PR merged within `drought_days` has a `Closes #N` issue still open (gh only); every merge in that window counts, not only the board's Done | `drought_days` (7) |
+| `queue-stale` | a queue item has waited longer than the threshold; `task-work` drops what it dispatches, so it was never dispatched | `queue_days` (7) |
+
+A portfolio overrides thresholds in a hand-written table after its array,
+which `add` and `rm` keep as is; `show` prints the values in effect:
+
+```toml
+repos = [
+  "~/gits/api",
+]
+
+[signals]
+review_days = 2
+queue_days = 14
+```
+
+The queue's ages come from `queue.since`, which `task-monitor-queue` keeps
+beside the queue: each ref's first-queued time, kept across reorders and notes,
+dropped with the ref. A ref queued before the file existed is dated by the
+queue's last write the next time the queue is written.
+
+**History.** Each full (not `--local`) `--portfolio` run, `task-monitor
+--portfolio` included, writes
+`$TASK_FORCE_HOME/portfolios/<name>/history/<YYYY-MM-DD>.json` (UTC; the last
+run of a day wins) with each repo's counts and signals. A repo's trend compares
+it with the oldest day of the last 7, today left out, and lists the counts that
+moved: `Trend since 2026-12-14: merged 7d: 5 → 1 · stale PRs: 0 → 3`. Nothing
+prunes old days.
 
 ## Handing the PM off (task-pm, task-monitor-queue handoff)
 

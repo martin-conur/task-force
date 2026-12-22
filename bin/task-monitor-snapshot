@@ -61,12 +61,15 @@ work and its attention signals. See docs/task-monitor-schema.md.
   --json       the output format (the default; accepted for clarity)
   --brief      the board digest instead: the repo as at most 40 text lines,
                then the previous PM's handoff note. What a fresh PM start
-               prints (#301); it describes one repo, so not with --all
+               prints (#301); it describes one repo, so not with --all.
+               With --portfolio, the portfolio digest instead (see below)
   --all        every repo radio knows about (session files' REPO=), plus this one
   --portfolio NAME
                like --all, but only the repos of portfolio NAME (task-portfolio),
                and every one of them: a member no radio session names yet is
-               described too, with no PM. This repo is not added
+               described too, with no PM. This repo is not added. Each repo
+               also gets its delivery signals, and a full run records the
+               day's history (see below)
   --local      no forge calls: read disk only and merge with the last full run
   --repo DIR   describe the repo containing DIR instead of $PWD
 
@@ -87,6 +90,29 @@ Every value comes from disk, the tracker or the forge; no model writes any.
              still-open PR the PM has not answered, a worker in `awaiting`
              (claude-only: kiro-cli, checked on 2.32.0, has no hook that fires
              while it waits on the user, #278)
+
+With --portfolio, each repo also carries `delivery` (#412): whether its PM is
+live, merges in the last 24h / 7d, and the delivery signals. "Behind" means
+activity only; there are no due dates. A signal fires for
+  - a PR in review (open, with a review intent on radio) over review_days
+  - an in-flight worker idle or awaiting over idle_hours: idle, or its tab
+    gone, which a stale heartbeat cannot tell apart
+  - a non-empty Next (queue or backlog) and no live PM
+  - nothing merged in drought_days while work is in flight or queued
+  - a PR merged within drought_days whose `Closes #N` issue is still open
+    (gh only; any merge in that window, not only Done's)
+  - a queue item waiting over queue_days, never dispatched
+The thresholds default to 3 days, 24 hours, 7 days and 7 days; the
+portfolio's [signals] table overrides them (task-portfolio --help).
+
+A full --portfolio run writes the day's counts and signals to
+${TASK_FORCE_HOME}/portfolios/NAME/history/YYYY-MM-DD.json (the last run of a
+UTC day wins); --local writes none. Each repo's `delivery.trend` compares it
+with the oldest history day of the last 7.
+
+--portfolio NAME --brief prints that as text: per repo at most 10 lines (PM,
+counts, signals, trend), then its PM's handoff note in at most 6, the whole
+digest at most 200 lines. Every value comes from the JSON document.
 
 Background and history: docs/shell-commands.md in the task-force repo.
 EOF
@@ -117,7 +143,6 @@ done
 
 [[ "$BRIEF" == 1 && "$ALL" == 1 ]] && { echo "Error: --brief describes one repo; it does not take --all" >&2; exit 2; }
 if [[ -n "$PORTFOLIO" ]]; then
-  [[ "$BRIEF" == 1 ]] && { echo "Error: --brief describes one repo; it does not take --portfolio" >&2; exit 2; }
   [[ "$ALL" == 1 ]] && { echo "Error: --all and --portfolio are exclusive" >&2; exit 2; }
   [[ -n "$REPO_ARG" ]] && { echo "Error: --repo and --portfolio are exclusive" >&2; exit 2; }
 fi
@@ -153,6 +178,20 @@ trap 'rm -rf "$WORK"' EXIT
 
 NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 CUTOFF=$(jq -rn --arg now "$NOW" '($now | fromdateiso8601) - 86400 | todate')
+
+# The delivery-signal thresholds, as a JSON object, with --portfolio; else
+# null, and no repo carries `delivery` (#412). lib/portfolio.sh owns the
+# defaults and the [signals] table that overrides them.
+THRESHOLDS=null
+# How far back merged-issue-open looks (#412): drought_days, the same window
+# as merge-drought. Empty without --portfolio.
+DELIVERED_CUTOFF=""
+if [[ -n "$PORTFOLIO" ]]; then
+  THRESHOLDS=$(aw_portfolio_thresholds "$PORTFOLIO") || exit 1
+  THRESHOLDS=$(printf '%s\n' "$THRESHOLDS" | jq -Rsc '
+    split("\n") | map(select(. != "") | split("\t") | {key: .[0], value: (.[1] | tonumber)}) | from_entries')
+  DELIVERED_CUTOFF=$(jq -rn --arg now "$NOW" --argjson t "$THRESHOLDS" '($now | fromdateiso8601) - $t.drought_days * 86400 | todate')
+fi
 
 # ----- helpers --------------------------------------------------------------
 
@@ -500,6 +539,13 @@ _snapshot_repo() {
   # the cache lookup and never cached, so a blank title cached by an earlier
   # run cannot hide one the PM sets later.
   local queue="$cache/queue" next_source=none line rest note title fallback fb_ok=1
+  # When each ref was first queued (#412), {ref: ISO}: task-monitor-queue keeps
+  # it in queue.since, the ref spelled as the queue spells it.
+  local since_json='{}'
+  if [[ -s "$queue.since" ]]; then
+    since_json=$(jq -Rsc 'split("\n") | map(select(. != "") | split("\t") | select(length > 1) | {key: .[0], value: .[1]}) | from_entries' \
+      < "$queue.since" 2>/dev/null) || since_json='{}'
+  fi
   : > "$w/next.ndjson"
   if [[ -s "$queue" ]]; then
     while IFS= read -r line || [[ -n "$line" ]]; do
@@ -517,10 +563,10 @@ _snapshot_repo() {
       if [[ "$src" == live ]]; then
         issues_new=$(jq -c --arg ref "$ref" --argjson item "$item" '.[$ref] = $item' <<<"$issues_new")
       fi
-      jq -c --arg note "$note" --arg title "$title" '
+      jq -c --arg note "$note" --arg title "$title" --arg qref "$ref" --argjson since "$since_json" '
         (.title // "") as $t
         | (if $title != "" and ($t == "" or $t == .ref or $t == .label) then .title = $title else . end)
-        + {note: (if $note == "" then null else $note end)}' <<<"$item" >> "$w/next.ndjson"
+        + {note: (if $note == "" then null else $note end), queued_at: ($since[$qref] // null)}' <<<"$item" >> "$w/next.ndjson"
       next_source=queue
     done < "$queue"
   fi
@@ -534,20 +580,29 @@ _snapshot_repo() {
       fallback=$(jq -c '(.next_fallback // [])[]' <<<"$prev")
     fi
     if [[ -n "$fallback" ]]; then
-      printf '%s\n' "$fallback" | jq -c '. + {note: null}' >> "$w/next.ndjson"
+      printf '%s\n' "$fallback" | jq -c '. + {note: null, queued_at: null}' >> "$w/next.ndjson"
       next_source=tracker
     fi
   fi
 
   # --- done: merged PRs that deliver an item, newest first. Each is fetched
   # once and cached for good; under --local only cached ones are shown.
-  local merged_at head body
+  #
+  # With --portfolio the same walk also collects every delivering PR merged
+  # since DELIVERED_CUTOFF (drought_days back) into delivered.ndjson, for
+  # merged-issue-open (#412): a merge older than Done's window can still have
+  # left its issue open. Done itself is unchanged.
+  local merged_at head body done_full=0 entry
   : > "$w/done.ndjson"
+  : > "$w/delivered.ndjson"
   if [[ "$merged_index" != null ]]; then
     local count=0
     while IFS=$'\t' read -r n merged_at; do
       [[ -n "$n" ]] || continue
       if [[ "$count" -ge "$DONE_MIN" && "$merged_at" < "$CUTOFF" ]]; then
+        done_full=1
+      fi
+      if [[ "$done_full" == 1 ]] && { [[ -z "$DELIVERED_CUTOFF" ]] || [[ "$merged_at" < "$DELIVERED_CUTOFF" ]]; }; then
         break
       fi
       [[ "$LOCAL_ONLY" == 1 ]] || _cache_merged_pr "$root" "$cache/prs" "$n"
@@ -557,12 +612,30 @@ _snapshot_repo() {
       body=$(jq -r '.body // ""' <<<"$pr_json")
       item=$(aw_tracker_pr_item "$head" "$body" 2>/dev/null) || continue
       [[ -n "$item" ]] || continue
-      jq -cn --argjson item "$item" --argjson pr "$(_pr_object "$pr_json")" --argjson raw "$pr_json" '
+      entry=$(jq -cn --argjson item "$item" --argjson pr "$(_pr_object "$pr_json")" --argjson raw "$pr_json" '
         $item + {title: $pr.title, description: $pr.summary, summary: $pr.summary, body: ($raw.body // ""),
-                 url: $pr.url, pr: $pr | del(.summary), merged_at: $pr.merged_at, merge_sha: $pr.merge_sha}' \
-        >> "$w/done.ndjson"
-      count=$((count + 1))
+                 url: $pr.url, pr: $pr | del(.summary), merged_at: $pr.merged_at, merge_sha: $pr.merge_sha}')
+      if [[ "$done_full" != 1 ]]; then
+        printf '%s\n' "$entry" >> "$w/done.ndjson"
+        count=$((count + 1))
+      fi
+      if [[ -n "$DELIVERED_CUTOFF" && ! "$merged_at" < "$DELIVERED_CUTOFF" ]]; then
+        printf '%s\n' "$entry" >> "$w/delivered.ndjson"
+      fi
     done < <(jq -r '(. // [])[] | [(.number | tostring), (.mergedAt // "")] | @tsv' <<<"$merged_index")
+  fi
+
+  # --- open items (#412), for the portfolio's "merged, issue still open"
+  # signal: asked only with --portfolio, so a single-repo run costs no extra
+  # forge call. null when the tracker cannot say; the cache when the forge
+  # does not answer.
+  local open_numbers=null on_ok=0
+  if [[ -n "$PORTFOLIO" ]]; then
+    if open_numbers=$(aw_tracker_open_numbers "$root" 2>/dev/null) && [[ -n "$open_numbers" ]]; then
+      on_ok=1
+    else
+      open_numbers=$(jq -c '.open_numbers // null' <<<"$prev")
+    fi
   fi
 
   # --- the cache for the next run. Only parts that answered are replaced.
@@ -572,12 +645,14 @@ _snapshot_repo() {
       fb_json=$(printf '%s\n' "$fallback" | jq -sc 'map(select(. != null))')
     fi
     jq -c --arg at "$fetched_at" --argjson open "$open_prs" --argjson merged "$merged_index" \
-      --argjson issues "$issues_new" --argjson fb "$fb_json" --arg seen "$refs_seen" '
+      --argjson issues "$issues_new" --argjson fb "$fb_json" --arg seen "$refs_seen" \
+      --argjson on "$open_numbers" --argjson on_ok "$on_ok" '
       ($seen | split("\n") | map(select(. != ""))) as $seen
       | .fetched_at = (if $at == "" then null else $at end)
       | .open_prs = $open | .merged = $merged
       | .issues = (((.issues // {}) | with_entries(select(.key as $k | $seen | index([$k]) != null))) + $issues)
-      | if $fb != null then .next_fallback = $fb else . end' <<<"$prev" \
+      | if $fb != null then .next_fallback = $fb else . end
+      | if $on_ok == 1 then .open_numbers = $on else . end' <<<"$prev" \
       | _atomic_write "$cache/forge.json"
   fi
 
@@ -590,6 +665,7 @@ _snapshot_repo() {
     --argjson forge_ok "$forge_ok" --argjson names "$names_json" \
     --argjson kiro_busy_stale "$KIRO_BUSY_STALE_SECS" \
     --argjson open_prs "$open_prs" --argjson merged "$merged_index" \
+    --argjson delivery "$THRESHOLDS" --argjson open_numbers "$open_numbers" \
     --slurpfile sessions "$WORK/sessions.json" \
     --slurpfile messages "$WORK/messages.ndjson" \
     --slurpfile inflight "$w/inflight.ndjson" \
@@ -597,6 +673,7 @@ _snapshot_repo() {
     --slurpfile orphans "$w/orphans.ndjson" \
     --slurpfile next "$w/next.ndjson" \
     --slurpfile done_items "$w/done.ndjson" \
+    --slurpfile delivered "$w/delivered.ndjson" \
     --slurpfile handoff "$w/handoff.json" \
     -f "$AW_ROOT/lib/monitor-assemble.jq"
 }
@@ -651,7 +728,51 @@ fi
 
 DOC=$(jq -s --arg now "$NOW" --arg mode "$([[ "$LOCAL_ONLY" == 1 ]] && echo local || echo full)" \
   '{schema: 1, generated_at: $now, mode: $mode, repos: .}' "$WORK/repos.ndjson")
-if [[ "$BRIEF" == 1 ]]; then
+
+# --- the portfolio's history (#412). Each repo's trend compares it with the
+# oldest history day of the last 7, today excluded; then a full run records
+# today's counts and signals, the last run of a UTC day winning. --local reads
+# the history but never writes it, as it writes no cache.
+if [[ -n "$PORTFOLIO" ]]; then
+  HIST_DIR=$(aw_portfolio_history_dir "$PORTFOLIO")
+  TODAY="${NOW:0:10}"
+  WEEK_AGO=$(jq -rn --arg now "$NOW" '($now | fromdateiso8601) - 7 * 86400 | todate | .[0:10]')
+  BASE=""
+  for f in "$HIST_DIR"/*.json; do
+    [[ -f "$f" ]] || continue
+    d=$(basename "$f" .json)
+    [[ "$d" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || continue
+    if [[ ! "$d" < "$WEEK_AGO" && "$d" < "$TODAY" ]]; then
+      if [[ -z "$BASE" || "$d" < "$(basename "$BASE" .json)" ]]; then BASE="$f"; fi
+    fi
+  done
+  # An unreadable day is no history, not a failed snapshot.
+  if [[ -z "$BASE" ]] || ! jq -e 'type == "object"' "$BASE" >/dev/null 2>&1; then
+    echo null > "$WORK/base.json"
+  else
+    cp "$BASE" "$WORK/base.json"
+  fi
+  DOC=$(printf '%s\n' "$DOC" | jq --arg name "$PORTFOLIO" --argjson t "$THRESHOLDS" --slurpfile base "$WORK/base.json" '
+    $base[0] as $b
+    | .portfolio = {name: $name, thresholds: $t}
+    | .repos |= map(
+        .root as $root
+        | ([($b.repos // [])[] | select(.root == $root)][0] // null) as $prior
+        | if .delivery == null or $prior == null then .
+          else .delivery.trend = {since: $b.date, counts: $prior.counts} end)')
+  if [[ "$LOCAL_ONLY" != 1 ]]; then
+    mkdir -p "$HIST_DIR"
+    printf '%s\n' "$DOC" | jq --arg date "$TODAY" '
+      {schema: 1, portfolio: .portfolio.name, date: $date, generated_at,
+       repos: [.repos[] | {name, root, pm_live: .delivery.pm_live,
+                           counts: .delivery.counts, signals: .delivery.signals}]}' \
+      | _atomic_write "$HIST_DIR/$TODAY.json"
+  fi
+fi
+
+if [[ "$BRIEF" == 1 && -n "$PORTFOLIO" ]]; then
+  printf '%s\n' "$DOC" | tm_portfolio_digest 10 6 200
+elif [[ "$BRIEF" == 1 ]]; then
   printf '%s\n' "$DOC" | tm_board_digest 40 20
 else
   printf '%s\n' "$DOC"

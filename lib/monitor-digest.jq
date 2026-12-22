@@ -6,20 +6,9 @@
 # comes first and Done last, so a cap cuts the oldest news, never the signal. Every value is a snapshot field:
 # nothing here derives task-force state of its own.
 
-def age($t; $now):
-  if $t == null then null
-  else (($now | fromdateiso8601) - ($t | fromdateiso8601)) as $s
-  | if $s < 60 then "\($s | floor)s"
-    elif $s < 3600 then "\($s / 60 | floor)m"
-    elif $s < 86400 then "\($s / 3600 | floor)h"
-    else "\($s / 86400 | floor)d" end
-  end;
+include "monitor-common";
 
 def item_label: .label // .ref // "?";
-
-# Lines are capped in number by the caller and in width here: a title or a
-# summary sentence past <n> characters ends in an ellipsis.
-def clip($n): if length > $n then .[0:$n - 1] + "…" else . end;
 
 # The words task-monitor shows for a collector `status` (ui.rs status_words).
 def status_words:

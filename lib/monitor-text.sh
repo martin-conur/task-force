@@ -17,6 +17,8 @@
 #   tm_strip_frontmatter    -> the body with a leading `---` … `---` block removed
 #   tm_board_digest         -> a snapshot document as the capped text digest a
 #                              fresh PM start prints (#301)
+#   tm_portfolio_digest     -> a --portfolio snapshot document as the capped
+#                              portfolio digest (#412)
 
 # What counts as prose: not a heading, not an HTML comment, not a fence, not a
 # horizontal rule. A paragraph ends at a blank line or at the next non-prose line.
@@ -109,13 +111,26 @@ tm_pr_summary() {
 # a big repo from flooding the context a fresh PM opens with. The text itself
 # comes from lib/monitor-digest.jq; this only caps it.
 tm_board_digest() {
-  local cap="${1:-40}" note_cap="${2:-20}" doc jqf
-  jqf="$(dirname "${BASH_SOURCE[0]}")/monitor-digest.jq"
+  local cap="${1:-40}" note_cap="${2:-20}" doc lib
+  lib="$(dirname "${BASH_SOURCE[0]}")"
   doc=$(cat)
-  printf '%s\n' "$doc" | jq -r --arg part board -f "$jqf" | _tm_cap "$cap" \
+  printf '%s\n' "$doc" | jq -r -L "$lib" --arg part board -f "$lib/monitor-digest.jq" | _tm_cap "$cap" \
     '… %d more line(s): run task-monitor-snapshot --local, or open task-monitor, for the rest.'
-  printf '%s\n' "$doc" | jq -r --arg part handoff -f "$jqf" | _tm_cap "$note_cap" \
+  printf '%s\n' "$doc" | jq -r -L "$lib" --arg part handoff -f "$lib/monitor-digest.jq" | _tm_cap "$note_cap" \
     '  … %d more line(s): task-monitor-queue handoff show prints the whole note.'
+}
+
+# The portfolio digest (#412): a --portfolio snapshot document on stdin, each
+# repo as at most <repo-cap> lines (default 10) and its PM's handoff note as at
+# most <note-cap> (default 6), the whole at most <cap> lines (default 200), so
+# a ten-repo portfolio still fits a context. The text comes from
+# lib/portfolio-digest.jq; this only caps the whole.
+tm_portfolio_digest() {
+  local repo_cap="${1:-10}" note_cap="${2:-6}" cap="${3:-200}" lib
+  lib="$(dirname "${BASH_SOURCE[0]}")"
+  jq -r -L "$lib" --argjson repo_cap "$repo_cap" --argjson note_cap "$note_cap" \
+    -f "$lib/portfolio-digest.jq" | _tm_cap "$cap" \
+    '… %d more line(s): run task-monitor-snapshot --portfolio <name> --local for the JSON.'
 }
 
 # At most <cap> lines of stdin. When there are more, the last line kept is

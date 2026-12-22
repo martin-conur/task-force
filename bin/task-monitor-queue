@@ -23,6 +23,14 @@ set -euo pipefail
 # `#267` and .../issues/267 are one item, as are tasks/012-x.md and 012-x.md. That is what lets task-work drop the ref it
 # dispatches (`rm --quiet <its ref>`) whatever form the PM queued it in.
 #
+# Beside it, queue.since records when each queued ref was first queued (#412),
+# one `ref<TAB>ISO-8601 UTC` line per queue line, the ref spelled as the queue
+# spells it. Every write rewrites both files: a ref keeps its time for as long
+# as it stays queued, whatever reordering or retitling happens, and loses it
+# when it leaves. task-monitor-snapshot reads it for the portfolio digest's
+# "queued over N days, never dispatched" signal. It is a separate file so that
+# the queue's own line format, which older readers parse, does not change.
+#
 # It also owns the PM's handoff note (#301), the other thing a PM leaves on the
 # board for whoever comes next: ${TASK_FORCE_HOME}/monitor/<repo>/handoff.md, a
 # `---` frontmatter block (written_at, role, agent) and then the note as given.
@@ -87,8 +95,8 @@ A ref is a tracker ref: an issue number, a URL, a Jira key, a task file.
 `267`, `#267` and .../issues/267 name the same item; a URL's query string
 and fragment are ignored. Put `--` before a ref that starts with `-`.
 
-Writes ${TASK_FORCE_HOME:-~/.task-force}/monitor/<repo>/queue, and the note
-to handoff.md beside it.
+Writes ${TASK_FORCE_HOME:-~/.task-force}/monitor/<repo>/queue, when each ref
+was first queued to queue.since, and the note to handoff.md beside them.
 
 Each call answers with one line and the PM never reads the queue back.
 task-work drops the ref it dispatches, so nobody removes a dispatched item.
@@ -264,13 +272,57 @@ _index_of() {
   return 1
 }
 
+# When each ref was first queued, read from queue.since before this run
+# changes anything, as parallel arrays keyed like REFS. A ref the queue held
+# before queue.since existed has no line; _write dates it by the queue file's
+# last write, the latest it can have been queued.
+SINCE="$QUEUE.since"
+SINCE_REFS=()
+SINCE_TIMES=()
+if [[ -f "$SINCE" ]]; then
+  while IFS=$'\t' read -r sref stime || [[ -n "$sref" ]]; do
+    [[ -n "$sref" && -n "$stime" ]] || continue
+    SINCE_REFS+=("$sref")
+    SINCE_TIMES+=("$stime")
+  done < "$SINCE"
+fi
+QUEUE_WRITTEN=""
+if [[ -f "$QUEUE" ]]; then
+  QUEUE_WRITTEN=$(stat -c %Y "$QUEUE" 2>/dev/null || stat -f %m "$QUEUE" 2>/dev/null || true)
+  # GNU date first: BSD's -r takes epoch seconds, GNU's a reference file.
+  [[ -n "$QUEUE_WRITTEN" ]] && QUEUE_WRITTEN=$(date -u -d "@$QUEUE_WRITTEN" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null \
+    || date -u -r "$QUEUE_WRITTEN" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)
+fi
+OLD_KEYS=()
+for r in "${REFS[@]+"${REFS[@]}"}"; do OLD_KEYS+=("$(_key "$r")"); done
+
+# The time <ref> was first queued: its queue.since line, else the queue file's
+# last write when the queue already held it, else now.
+_since_of() {
+  local k i
+  k=$(_key "$1")
+  for ((i = 0; i < ${#SINCE_REFS[@]}; i++)); do
+    if [[ "$(_key "${SINCE_REFS[$i]}")" == "$k" ]]; then
+      printf '%s' "${SINCE_TIMES[$i]}"
+      return 0
+    fi
+  done
+  for ((i = 0; i < ${#OLD_KEYS[@]}; i++)); do
+    if [[ "${OLD_KEYS[$i]}" == "$k" && -n "$QUEUE_WRITTEN" ]]; then
+      printf '%s' "$QUEUE_WRITTEN"
+      return 0
+    fi
+  done
+  date -u +%Y-%m-%dT%H:%M:%SZ
+}
+
 # Read-modify-write with no lock: a PM `set` racing task-work's `rm` can lose
 # one of the two updates. Accepted: the window is milliseconds, and the PM, the
 # only real writer, re-runs `set` whenever the agreed order changes anyway.
 _write() {
-  local i dir tmp
+  local i dir tmp stmp
   if [[ ${#REFS[@]} -eq 0 ]]; then
-    rm -f "$QUEUE"
+    rm -f "$QUEUE" "$SINCE"
     return 0
   fi
   dir=$(dirname "$QUEUE")
@@ -286,7 +338,13 @@ _write() {
       printf '%s\n' "${REFS[$i]}" >> "$tmp"
     fi
   done
+  stmp="$SINCE.tmp.$$"
+  : > "$stmp"
+  for ((i = 0; i < ${#REFS[@]}; i++)); do
+    printf '%s\t%s\n' "${REFS[$i]}" "$(_since_of "${REFS[$i]}")" >> "$stmp"
+  done
   mv -f "$tmp" "$QUEUE"
+  mv -f "$stmp" "$SINCE"
 }
 
 # The one line a write answers with: the new order, refs only.

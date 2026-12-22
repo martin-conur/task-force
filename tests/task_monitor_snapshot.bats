@@ -38,6 +38,7 @@ case "$1 $2" in
       *"--state merged"*) _serve pr-merged.json ;;
     esac ;;
   "api graphql") _serve project.json ;;
+  "issue list")  _serve issues-open.json ;;
 esac
 exit 1
 STUB
@@ -1112,17 +1113,373 @@ portfolio() {
   assert_output --partial "no portfolio 'nope'"
 }
 
-@test "--portfolio refuses --all, --brief and --repo, and needs a name" {
+@test "--portfolio refuses --all and --repo, and needs a name" {
   portfolio work "$MAIN_REPO"
   snap --portfolio work --all
-  assert_equal "$status" 2
-  snap --portfolio work --brief
   assert_equal "$status" 2
   snap --portfolio work --repo "$MAIN_REPO"
   assert_equal "$status" 2
   snap --portfolio
   assert_equal "$status" 2
 }
+
+# ----- --portfolio delivery signals, history and digest (#412) ------------------
+
+# msg_ago <mailbox-role> <inbox|processed> <secs-ago> <from> <intent> [pr]
+# A radio message sent <secs-ago> seconds ago.
+msg_ago() {
+  local at; at=$(ago "$3")
+  local box="$MBOX/$1/$2" id="x-$3-$4-$5"
+  mkdir -p "$box"
+  { printf -- '---\nid: %s\nfrom: %s\nto: %s\nintent: %s\n' "$id" "$4" "$1" "$5"
+    [[ -n "${6:-}" ]] && printf 'pr: %s\n' "$6"
+    printf 'created_at: %s\n---\nbody\n' "$at"; } > "$box/$id.md"
+}
+
+# signals: the delivery signal kinds of the last snapshot's first repo.
+signals() { q '[.delivery.signals[].kind] | join(" ")'; }
+
+# A live PM, so no-live-pm stays quiet unless a test wants it.
+live_pm() { session "pm-$NAME" idle; }
+
+# queue_at <secs-ago> <ref>...: queue the refs, each first queued <secs-ago> ago.
+queue_at() {
+  local secs="$1" r; shift
+  mkdir -p "$TASK_FORCE_HOME/monitor/$NAME"
+  : > "$TASK_FORCE_HOME/monitor/$NAME/queue"
+  : > "$TASK_FORCE_HOME/monitor/$NAME/queue.since"
+  for r in "$@"; do
+    printf '%s\n' "$r" >> "$TASK_FORCE_HOME/monitor/$NAME/queue"
+    printf '%s\t%s\n' "$r" "$(ago "$secs")" >> "$TASK_FORCE_HOME/monitor/$NAME/queue.since"
+  done
+}
+
+# hist_day <days-ago> <counts-json>: a history day for this repo.
+hist_day() {
+  local d; d=$(jq -rn --argjson s "$1" '(now - $s * 86400) | todate | .[0:10]')
+  local root; root=$(cd -P "$MAIN_REPO" && pwd -P)
+  mkdir -p "$TASK_FORCE_HOME/portfolios/work/history"
+  jq -n --arg d "$d" --arg root "$root" --argjson c "$2" \
+    '{schema: 1, portfolio: "work", date: $d, repos: [{name: "x", root: $root, counts: $c, signals: []}]}' \
+    > "$TASK_FORCE_HOME/portfolios/work/history/$d.json"
+}
+
+@test "delivery: only with --portfolio; the JSON carries the thresholds, counts and merges" {
+  portfolio work "$MAIN_REPO"
+  live_pm
+  pr_fixture 40 task/a "Closes #4" 3600 > "$GH_FIX/m40.json"
+  merged_idx "$GH_FIX/m40.json"
+  snap
+  assert_equal "$(q '.delivery // "none"')" none
+  snap --portfolio work
+  assert_success
+  assert_equal "$(jq -c .portfolio.thresholds <<<"$output")" '{"review_days":3,"idle_hours":24,"drought_days":7,"queue_days":7}'
+  assert_equal "$(q '[.delivery.pm_live, .delivery.merges.last_24h, .delivery.merges.last_7d] | map(tostring) | join(",")')" "true,1,1"
+  assert_equal "$(q '.delivery.counts | [.in_flight, .next, .merged_7d] | map(tostring) | join(",")')" "0,0,1"
+  assert_equal "$(signals)" ""
+}
+
+@test "signal pr-review-stale: an open PR in review over review_days fires; a younger one does not" {
+  portfolio work "$MAIN_REPO"
+  live_pm
+  pr_fixture 41 task/a "" > "$GH_FIX/p41.json"
+  pr_fixture 42 task/b "" > "$GH_FIX/p42.json"
+  open_prs "$GH_FIX/p41.json" "$GH_FIX/p42.json"
+  msg_ago "pm-$NAME" processed $((4 * 86400)) "worker-$NAME-a" review-requested 41
+  msg_ago "worker-$NAME-a" processed $((2 * 86400)) "pm-$NAME" changes-requested 41
+  msg_ago "pm-$NAME" processed $((1 * 86400)) "worker-$NAME-b" review-requested 42
+  snap --portfolio work
+  assert_success
+  assert_equal "$(signals)" pr-review-stale
+  assert_equal "$(q '[.delivery.signals[0].prs[] | "\(.number):\(.days)"] | join(" ")')" "41:4"
+  assert_equal "$(q '.delivery.signals[0].text')" "in review over 3d: PR #41 (4d)"
+}
+
+@test "signal pr-review-stale: a PR no longer open, or approved-and-merged, does not fire" {
+  portfolio work "$MAIN_REPO"
+  live_pm
+  msg_ago "pm-$NAME" processed $((5 * 86400)) "worker-$NAME-a" review-requested 41
+  pr_fixture 43 task/c "" > "$GH_FIX/p43.json"
+  open_prs "$GH_FIX/p43.json"
+  msg_ago "pm-$NAME" processed $((5 * 86400)) "worker-$NAME-c" review-requested 43
+  msg_ago "worker-$NAME-c" processed 60 "pm-$NAME" approved-and-merged 43
+  snap --portfolio work
+  assert_equal "$(signals)" ""
+}
+
+@test "signal worker-idle: an in-flight worker idle or awaiting over idle_hours fires; a fresh one does not" {
+  portfolio work "$MAIN_REPO"
+  live_pm
+  sidecar a GH_URL https://github.com/acme/widgets/issues/1
+  sidecar b GH_URL https://github.com/acme/widgets/issues/2
+  sidecar c GH_URL https://github.com/acme/widgets/issues/3
+  HB=$(ago $((30 * 3600))) session "worker-$NAME-a" awaiting
+  HB=$(ago $((2 * 3600))) session "worker-$NAME-b" idle
+  HB=$(ago $((40 * 3600))) session "worker-$NAME-c" busy
+  snap --portfolio work --local
+  assert_success
+  assert_equal "$(signals)" worker-idle
+  assert_equal "$(q '.delivery.signals[0].text')" "idle or gone over 24h: a (30h, awaiting)"
+}
+
+@test "signal no-live-pm: a non-empty Next with no live PM fires; with a live PM, or nothing next, it does not" {
+  portfolio work "$MAIN_REPO"
+  queue_at 60 7
+  snap --portfolio work --local
+  assert_equal "$(signals)" no-live-pm
+  assert_equal "$(q '.delivery.signals[0].text')" "1 next and no live PM (no session)"
+  HB=$(ago $((3 * 3600))) session "pm-$NAME" idle
+  snap --portfolio work --local
+  assert_equal "$(signals)" no-live-pm
+  assert_equal "$(q '.delivery.signals[0].text')" "1 next and no live PM (last heard 3h ago)"
+  live_pm
+  snap --portfolio work --local
+  assert_equal "$(signals)" ""
+  rm -f "$SESS/pm-$NAME.info" "$TASK_FORCE_HOME/monitor/$NAME/queue"
+  snap --portfolio work --local
+  assert_equal "$(signals)" ""
+}
+
+@test "signal merge-drought: nothing merged in drought_days with work in flight fires; a recent merge does not" {
+  portfolio work "$MAIN_REPO"
+  live_pm
+  sidecar a GH_URL https://github.com/acme/widgets/issues/1
+  pr_fixture 40 task/x "" $((10 * 86400)) > "$GH_FIX/m40.json"
+  merged_idx "$GH_FIX/m40.json"
+  snap --portfolio work
+  assert_equal "$(signals)" merge-drought
+  assert_equal "$(q '.delivery.signals[0].text')" "nothing merged in 10d, with 1 in flight and 0 next"
+  pr_fixture 44 task/y "" 3600 > "$GH_FIX/m44.json"
+  merged_idx "$GH_FIX/m44.json" "$GH_FIX/m40.json"
+  snap --portfolio work
+  assert_equal "$(signals)" ""
+}
+
+@test "signal merge-drought: not without work, not for a repo that never merged, not before the forge answered" {
+  portfolio work "$MAIN_REPO"
+  live_pm
+  pr_fixture 40 task/x "" $((10 * 86400)) > "$GH_FIX/m40.json"
+  merged_idx "$GH_FIX/m40.json"
+  snap --portfolio work
+  assert_equal "$(signals)" ""
+  echo '[]' > "$GH_FIX/pr-merged.json"
+  queue_at 60 7
+  snap --portfolio work
+  assert_equal "$(q .delivery.merges.last_at)" null
+  assert_equal "$(signals)" ""
+  rm -f "$TASK_FORCE_HOME/monitor/$NAME/queue"
+  rm -rf "$TASK_FORCE_HOME/monitor"
+  sidecar a GH_URL https://github.com/acme/widgets/issues/1
+  snap --portfolio work --local
+  assert_equal "$(q .delivery.merges)" null
+  assert_equal "$(signals)" ""
+}
+
+@test "signal merged-issue-open: a merged PR whose Closes #N issue is still open fires; a closed one does not" {
+  portfolio work "$MAIN_REPO"
+  live_pm
+  pr_fixture 40 task/x "Closes #12" 3600 > "$GH_FIX/pr-40.json"
+  merged_idx "$GH_FIX/pr-40.json"
+  echo '[{"number": 12}, {"number": 13}]' > "$GH_FIX/issues-open.json"
+  snap --portfolio work
+  assert_equal "$(signals)" merged-issue-open
+  assert_equal "$(q '.delivery.signals[0].text')" "merged but still open: #12 (PR #40)"
+  # --local reads the open issues the last full run cached.
+  snap --portfolio work --local
+  assert_equal "$(signals)" merged-issue-open
+  echo '[{"number": 13}]' > "$GH_FIX/issues-open.json"
+  snap --portfolio work
+  assert_equal "$(signals)" ""
+}
+
+@test "signal merged-issue-open: looks back drought_days, past Done's window; not further" {
+  portfolio work "$MAIN_REPO"
+  live_pm
+  # Ten fresh merges fill Done (the last 24h, or the last 10), so PR 40,
+  # merged 3 days ago, is out of Done but within drought_days (7); PR 30,
+  # merged 9 days ago, is out of both.
+  local n files=()
+  for n in 50 51 52 53 54 55 56 57 58 59; do
+    pr_fixture "$n" "task/f$n" "" 600 > "$GH_FIX/pr-$n.json"
+    files+=("$GH_FIX/pr-$n.json")
+  done
+  pr_fixture 40 task/x "Closes #12" $((3 * 86400)) > "$GH_FIX/pr-40.json"
+  pr_fixture 30 task/y "Closes #13" $((9 * 86400)) > "$GH_FIX/pr-30.json"
+  merged_idx "${files[@]}" "$GH_FIX/pr-40.json" "$GH_FIX/pr-30.json"
+  echo '[{"number": 12}, {"number": 13}]' > "$GH_FIX/issues-open.json"
+  snap --portfolio work
+  assert_success
+  assert_equal "$(q '[.done.items[].pr.number] | index(40)')" null
+  assert_equal "$(signals)" merged-issue-open
+  assert_equal "$(q '.delivery.signals[0].text')" "merged but still open: #12 (PR #40)"
+  # drought_days widens the look-back with it.
+  printf '\n[signals]\ndrought_days = 10\n' >> "$TASK_FORCE_HOME/portfolios/work.toml"
+  snap --portfolio work
+  assert_equal "$(q '.delivery.signals[0].text')" "merged but still open: #12 (PR #40), #13 (PR #30)"
+  # The single-repo Done is unchanged: still the ten fresh merges only.
+  snap
+  assert_equal "$(q '.done.items | length')" 10
+}
+
+@test "signal merged-issue-open: a tracker that cannot say never fires, and a single-repo run asks nothing" {
+  loadout jira
+  portfolio work "$MAIN_REPO"
+  live_pm
+  pr_fixture 40 task/x "Closes #12" 3600 > "$GH_FIX/pr-40.json"
+  merged_idx "$GH_FIX/pr-40.json"
+  echo '[{"number": 12}]' > "$GH_FIX/issues-open.json"
+  snap --portfolio work
+  assert_equal "$(signals)" ""
+  loadout gh
+  : > "$STUB_CALLS_DIR/gh.calls"
+  snap
+  refute [ -n "$(grep 'issue list' "$STUB_CALLS_DIR/gh.calls")" ]
+}
+
+@test "signal queue-stale: a queue item waiting over queue_days fires; a younger one does not" {
+  portfolio work "$MAIN_REPO"
+  live_pm
+  issue 7 "Seven" ""
+  issue 8 "Eight" ""
+  queue_at $((9 * 86400)) 7
+  printf '8\n' >> "$TASK_FORCE_HOME/monitor/$NAME/queue"
+  printf '8\t%s\n' "$(ago 86400)" >> "$TASK_FORCE_HOME/monitor/$NAME/queue.since"
+  snap --portfolio work
+  assert_equal "$(signals)" queue-stale
+  assert_equal "$(q '.delivery.signals[0].text')" "queued over 7d, never dispatched: #7 (9d)"
+  assert_equal "$(q '[.next.items[] | .queued_at != null] | map(tostring) | join(",")')" "true,true"
+}
+
+@test "signal queue-stale: an item with no recorded time does not fire" {
+  portfolio work "$MAIN_REPO"
+  live_pm
+  mkdir -p "$TASK_FORCE_HOME/monitor/$NAME"
+  printf '7\n' > "$TASK_FORCE_HOME/monitor/$NAME/queue"
+  snap --portfolio work --local
+  assert_equal "$(q '.next.items[0].queued_at')" null
+  assert_equal "$(signals)" ""
+}
+
+@test "thresholds: the portfolio's [signals] table overrides the defaults" {
+  portfolio work "$MAIN_REPO"
+  live_pm
+  queue_at $((9 * 86400)) 7
+  sidecar a GH_URL https://github.com/acme/widgets/issues/1
+  HB=$(ago $((2 * 3600))) session "worker-$NAME-a" idle
+  snap --portfolio work --local
+  assert_equal "$(signals)" queue-stale
+  printf '\n[signals]\nqueue_days = 10\nidle_hours = 1\n' >> "$TASK_FORCE_HOME/portfolios/work.toml"
+  snap --portfolio work --local
+  assert_equal "$(signals)" worker-idle
+  assert_equal "$(jq -c .portfolio.thresholds <<<"$output")" '{"review_days":3,"idle_hours":1,"drought_days":7,"queue_days":10}'
+  printf 'queue_days = soon\n' >> "$TASK_FORCE_HOME/portfolios/work.toml"
+  snap --portfolio work --local
+  assert_failure
+  assert_output --partial "queue_days must be a whole number"
+}
+
+@test "history: a full run writes today's counts and signals, the last run of the day wins" {
+  portfolio work "$MAIN_REPO"
+  queue_at 60 7
+  local today; today=$(date -u +%Y-%m-%d)
+  local f="$TASK_FORCE_HOME/portfolios/work/history/$today.json"
+  snap --portfolio work
+  assert_success
+  assert [ -f "$f" ]
+  assert_equal "$(jq -r '[.portfolio, .date, (.repos[0].counts.next | tostring), (.repos[0].signals | map(.kind) | join(" "))] | join(",")' "$f")" \
+    "work,$today,1,no-live-pm"
+  live_pm
+  snap --portfolio work --brief
+  assert_success
+  assert_equal "$(jq -r '.repos[0].signals | length' "$f")" 0
+}
+
+@test "history: --local writes none, and a run without --portfolio writes none" {
+  portfolio work "$MAIN_REPO"
+  snap --portfolio work --local
+  assert_success
+  snap
+  assert [ ! -e "$TASK_FORCE_HOME/portfolios/work" ]
+}
+
+@test "trend: compared with the oldest history day of the last 7, today and older days left out" {
+  portfolio work "$MAIN_REPO"
+  live_pm
+  queue_at 60 7
+  hist_day 10 '{"in_flight": 9, "next": 9, "merged_7d": 9, "stale_prs": 9}'
+  hist_day 5 '{"in_flight": 0, "next": 4, "merged_7d": 5, "stale_prs": 3}'
+  hist_day 2 '{"in_flight": 7, "next": 7, "merged_7d": 7, "stale_prs": 7}'
+  local d5; d5=$(jq -rn '(now - 5 * 86400) | todate | .[0:10]')
+  snap --portfolio work --local
+  assert_equal "$(q '.delivery.trend.since')" "$d5"
+  snap --portfolio work --local --brief
+  assert_success
+  # merged 7d is unknown now (no forge answer yet), so it is left out.
+  assert_output --partial "Trend since $d5: next: 4 → 1 · stale PRs: 3 → 0"
+  hist_day 5 '{"in_flight": 0, "next": 1, "stale_prs": 0}'
+  snap --portfolio work --local --brief
+  assert_output --partial "Trend since $d5: no change."
+}
+
+@test "trend: none without a history day in the window" {
+  portfolio work "$MAIN_REPO"
+  hist_day 0 '{"next": 5}'
+  hist_day 9 '{"next": 5}'
+  snap --portfolio work --local
+  assert_equal "$(q .delivery.trend)" null
+  snap --portfolio work --local --brief
+  refute_output --partial "Trend"
+}
+
+@test "digest: per repo the PM, the counts and every signal, then the handoff note" {
+  mkother OTHER_REPO
+  portfolio work "$MAIN_REPO" "$OTHER_REPO"
+  live_pm
+  queue_at $((9 * 86400)) 7
+  mkdir -p "$TASK_FORCE_HOME/monitor/$NAME"
+  printf -- '---\nwritten_at: %s\nrole: pm-%s\nagent: claude\n---\nShip #7 next.\n' "$(ago 7200)" "$NAME" \
+    > "$TASK_FORCE_HOME/monitor/$NAME/handoff.md"
+  snap --portfolio work --brief --local
+  assert_success
+  assert_line --index 0 --partial "[portfolio] work: 2 repos, read from disk with no forge call"
+  assert_line --index 1 "Thresholds: in review 3d · idle 24h · no merge 7d · queued 7d."
+  assert_line "== $NAME (claude-gh) =="
+  assert_line --partial "PM: live (idle, heard from"
+  assert_line "Work: 0 in flight · 1 next (PM queue) · merges unknown (the forge has not answered)"
+  assert_line "⚠ queued over 7d, never dispatched: 7 (9d)"
+  assert_line "Handoff (pm-$NAME, claude), written 2h ago:"
+  assert_line "  Ship #7 next."
+  assert_line "== $OTHER_REPO_NAME (not initialized) =="
+  assert_line "PM: no session"
+  assert_line "Signals: none."
+}
+
+@test "digest caps: each repo's block, each handoff note, and the whole digest" {
+  portfolio work "$MAIN_REPO"
+  live_pm
+  mkdir -p "$TASK_FORCE_HOME/monitor/$NAME"
+  { printf -- '---\nwritten_at: %s\nrole: pm-%s\n---\n' "$(ago 60)" "$NAME"
+    for i in 1 2 3 4 5 6 7 8 9 10; do echo "note line $i"; done; } > "$TASK_FORCE_HOME/monitor/$NAME/handoff.md"
+  snap --portfolio work --local
+  local doc="$output"
+  # The note: 6 lines with its header, the last saying how many were cut and
+  # where the rest is.
+  snap --portfolio work --local --brief
+  assert_line "  note line 4"
+  refute_line "  note line 5"
+  assert_line "  … 6 more line(s): task-monitor-queue handoff show --repo $(q_root "$doc")"
+  # A repo block over its cap, and the whole digest over its cap.
+  run /bin/bash -c 'source "$1"; printf "%s\n" "$2" | tm_portfolio_digest 2 6 200' _ "$REPO_ROOT_REAL/lib/monitor-text.sh" "$doc"
+  assert_line "== $NAME (claude-gh) =="
+  assert_line "  … 3 more line(s)"
+  refute_line --partial "PM:"
+  run /bin/bash -c 'source "$1"; printf "%s\n" "$2" | tm_portfolio_digest 10 6 4' _ "$REPO_ROOT_REAL/lib/monitor-text.sh" "$doc"
+  # Counted raw: bats' ${lines[@]} drops the blank line between repos.
+  assert_equal "$(printf '%s\n' "$output" | wc -l | tr -d ' ')" 4
+  assert_equal "$(printf '%s\n' "$output" | tail -1)" "… 10 more line(s): run task-monitor-snapshot --portfolio <name> --local for the JSON."
+}
+
+q_root() { jq -r '.repos[0].root' <<<"$1"; }
 
 @test "the description cache keeps only refs a run still looks up" {
   sidecar issue-5 GH_URL https://github.com/acme/widgets/issues/5

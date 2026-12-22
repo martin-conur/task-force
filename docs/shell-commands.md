@@ -611,10 +611,10 @@ and the JSON form carries the same data under each repo's `delivery`.
 | signal | fires when | threshold (default) |
 |---|---|---|
 | `pr-review-stale` | an open PR's first review intent on radio is older than the threshold | `review_days` (3) |
-| `worker-idle` | an in-flight worker has sat `idle` or `awaiting` longer than the threshold | `idle_hours` (24) |
+| `worker-idle` | an in-flight worker has sat `idle` or `awaiting` longer than the threshold, or its tab is gone: a stale heartbeat cannot tell the two apart | `idle_hours` (24) |
 | `no-live-pm` | Next (queue or backlog) is not empty and the PM is not live | |
 | `merge-drought` | work is in flight or next and the last merge is older than the threshold; a repo that never merged is not judged | `drought_days` (7) |
-| `merged-issue-open` | a merged PR's `Closes #N` issue is still open (gh only) | |
+| `merged-issue-open` | a PR merged within `drought_days` has a `Closes #N` issue still open (gh only); every merge in that window counts, not only the board's Done | `drought_days` (7) |
 | `queue-stale` | a queue item has waited longer than the threshold; `task-work` drops what it dispatches, so it was never dispatched | `queue_days` (7) |
 
 A portfolio overrides thresholds in a hand-written table after its array,

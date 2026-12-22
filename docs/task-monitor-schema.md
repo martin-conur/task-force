@@ -283,10 +283,10 @@ Each signal has a `kind`, a `text` in words, and its own fields:
 | `kind` | fires when | extra fields |
 |---|---|---|
 | `pr-review-stale` | a PR the forge lists as open has a review intent on radio (`review-requested` onward, rebuilt as for `attention`), the first of them over `review_days` ago, and its last is not `approved-and-merged` | `prs: [{number, since, days}]` |
-| `worker-idle` | an in-flight worker's session is `idle` or `awaiting` with a heartbeat over `idle_hours` old. Radio rewrites the heartbeat on every state change, so its age is how long the worker has been in that state | `workers: [{slug, label, state, since, hours}]` |
+| `worker-idle` | an in-flight worker's session is `idle` or `awaiting` with a heartbeat over `idle_hours` old. Radio rewrites the heartbeat on every state change, so its age is how long the worker has been in that state. A worker whose tab died looks the same, so the text says "idle or gone" | `workers: [{slug, label, state, since, hours}]` |
 | `no-live-pm` | Next (queue or tracker backlog) is not empty and `pm_live` is false | `next` |
 | `merge-drought` | something is in flight or next, and the last merge the forge lists is over `drought_days` ago. A repo with no merged PR at all is not judged: how long it has gone without one is unknown | `last_merged_at` |
-| `merged-issue-open` | a Done item a merged PR delivered (`Closes #N`) is still open on the tracker. gh only: the other trackers cannot say, so it never fires there | `items: [{number, label, pr, merged_at}]` |
+| `merged-issue-open` | a PR merged within `drought_days` delivered an item (`Closes #N`) that is still open on the tracker. The look-back is every merge in that window, not only Done's (the last 24h or the last 10), so an older merge is not missed once newer ones push it out of Done. gh only: the other trackers cannot say, so it never fires there | `items: [{number, label, pr, merged_at}]` |
 | `queue-stale` | a queue item's `queued_at` is over `queue_days` ago. `task-work` drops what it dispatches, so a queued item has never been dispatched | `items: [{ref, label, queued_at, days}]` |
 
 The thresholds default to 3 days, 24 hours, 7 days and 7 days. A portfolio

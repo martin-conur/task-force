@@ -1219,7 +1219,7 @@ hist_day() {
   snap --portfolio work --local
   assert_success
   assert_equal "$(signals)" worker-idle
-  assert_equal "$(q '.delivery.signals[0].text')" "idle over 24h: a (30h, awaiting)"
+  assert_equal "$(q '.delivery.signals[0].text')" "idle or gone over 24h: a (30h, awaiting)"
 }
 
 @test "signal no-live-pm: a non-empty Next with no live PM fires; with a live PM, or nothing next, it does not" {
@@ -1290,6 +1290,35 @@ hist_day() {
   echo '[{"number": 13}]' > "$GH_FIX/issues-open.json"
   snap --portfolio work
   assert_equal "$(signals)" ""
+}
+
+@test "signal merged-issue-open: looks back drought_days, past Done's window; not further" {
+  portfolio work "$MAIN_REPO"
+  live_pm
+  # Ten fresh merges fill Done (the last 24h, or the last 10), so PR 40,
+  # merged 3 days ago, is out of Done but within drought_days (7); PR 30,
+  # merged 9 days ago, is out of both.
+  local n files=()
+  for n in 50 51 52 53 54 55 56 57 58 59; do
+    pr_fixture "$n" "task/f$n" "" 600 > "$GH_FIX/pr-$n.json"
+    files+=("$GH_FIX/pr-$n.json")
+  done
+  pr_fixture 40 task/x "Closes #12" $((3 * 86400)) > "$GH_FIX/pr-40.json"
+  pr_fixture 30 task/y "Closes #13" $((9 * 86400)) > "$GH_FIX/pr-30.json"
+  merged_idx "${files[@]}" "$GH_FIX/pr-40.json" "$GH_FIX/pr-30.json"
+  echo '[{"number": 12}, {"number": 13}]' > "$GH_FIX/issues-open.json"
+  snap --portfolio work
+  assert_success
+  assert_equal "$(q '[.done.items[].pr.number] | index(40)')" null
+  assert_equal "$(signals)" merged-issue-open
+  assert_equal "$(q '.delivery.signals[0].text')" "merged but still open: #12 (PR #40)"
+  # drought_days widens the look-back with it.
+  printf '\n[signals]\ndrought_days = 10\n' >> "$TASK_FORCE_HOME/portfolios/work.toml"
+  snap --portfolio work
+  assert_equal "$(q '.delivery.signals[0].text')" "merged but still open: #12 (PR #40), #13 (PR #30)"
+  # The single-repo Done is unchanged: still the ten fresh merges only.
+  snap
+  assert_equal "$(q '.done.items | length')" 10
 }
 
 @test "signal merged-issue-open: a tracker that cannot say never fires, and a single-repo run asks nothing" {

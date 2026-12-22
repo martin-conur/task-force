@@ -234,8 +234,10 @@ def status($pr; $last_review; $has_reviewer):
     # without one is unknown, and a new repo would light up at once.
     | ((($in_flight | length) > 0 or ($next_items | length) > 0) and $merges != null
        and $merges.last_at != null and secs_since($merges.last_at) > $drought_s) as $drought
+    # Every delivering PR merged within drought_days ($delivered), not only
+    # Done's window: an older merge can still have left its issue open.
     | (if $open_numbers == null then [] else
-         [$done_items[] | select(.number != null and (.number | among($open_numbers)))
+         [$delivered[] | select(.number != null and (.number | among($open_numbers)))
           | {number, label: .label, pr: .pr.number, merged_at}]
        end) as $open_after
     | (if $next_source != "queue" then [] else
@@ -248,7 +250,7 @@ def status($pr; $last_review; $has_reviewer):
          else [] end)
       + (if ($idle | length) > 0 then
            [{kind: "worker-idle", workers: $idle,
-             text: "idle over \($delivery.idle_hours)h: \($idle | map("\(.slug) (\(.hours)h, \(.state))") | join(", "))"}]
+             text: "idle or gone over \($delivery.idle_hours)h: \($idle | map("\(.slug) (\(.hours)h, \(.state))") | join(", "))"}]
          else [] end)
       + (if $no_pm then
            [{kind: "no-live-pm", next: ($next_items | length),

@@ -95,10 +95,12 @@ With --portfolio, each repo also carries `delivery` (#412): whether its PM is
 live, merges in the last 24h / 7d, and the delivery signals. "Behind" means
 activity only; there are no due dates. A signal fires for
   - a PR in review (open, with a review intent on radio) over review_days
-  - an in-flight worker idle or awaiting over idle_hours
+  - an in-flight worker idle or awaiting over idle_hours: idle, or its tab
+    gone, which a stale heartbeat cannot tell apart
   - a non-empty Next (queue or backlog) and no live PM
   - nothing merged in drought_days while work is in flight or queued
-  - a merged PR whose `Closes #N` issue is still open (gh only)
+  - a PR merged within drought_days whose `Closes #N` issue is still open
+    (gh only; any merge in that window, not only Done's)
   - a queue item waiting over queue_days, never dispatched
 The thresholds default to 3 days, 24 hours, 7 days and 7 days; the
 portfolio's [signals] table overrides them (task-portfolio --help).
@@ -181,10 +183,14 @@ CUTOFF=$(jq -rn --arg now "$NOW" '($now | fromdateiso8601) - 86400 | todate')
 # null, and no repo carries `delivery` (#412). lib/portfolio.sh owns the
 # defaults and the [signals] table that overrides them.
 THRESHOLDS=null
+# How far back merged-issue-open looks (#412): drought_days, the same window
+# as merge-drought. Empty without --portfolio.
+DELIVERED_CUTOFF=""
 if [[ -n "$PORTFOLIO" ]]; then
   THRESHOLDS=$(aw_portfolio_thresholds "$PORTFOLIO") || exit 1
   THRESHOLDS=$(printf '%s\n' "$THRESHOLDS" | jq -Rsc '
     split("\n") | map(select(. != "") | split("\t") | {key: .[0], value: (.[1] | tonumber)}) | from_entries')
+  DELIVERED_CUTOFF=$(jq -rn --arg now "$NOW" --argjson t "$THRESHOLDS" '($now | fromdateiso8601) - $t.drought_days * 86400 | todate')
 fi
 
 # ----- helpers --------------------------------------------------------------
@@ -581,13 +587,22 @@ _snapshot_repo() {
 
   # --- done: merged PRs that deliver an item, newest first. Each is fetched
   # once and cached for good; under --local only cached ones are shown.
-  local merged_at head body
+  #
+  # With --portfolio the same walk also collects every delivering PR merged
+  # since DELIVERED_CUTOFF (drought_days back) into delivered.ndjson, for
+  # merged-issue-open (#412): a merge older than Done's window can still have
+  # left its issue open. Done itself is unchanged.
+  local merged_at head body done_full=0 entry
   : > "$w/done.ndjson"
+  : > "$w/delivered.ndjson"
   if [[ "$merged_index" != null ]]; then
     local count=0
     while IFS=$'\t' read -r n merged_at; do
       [[ -n "$n" ]] || continue
       if [[ "$count" -ge "$DONE_MIN" && "$merged_at" < "$CUTOFF" ]]; then
+        done_full=1
+      fi
+      if [[ "$done_full" == 1 ]] && { [[ -z "$DELIVERED_CUTOFF" ]] || [[ "$merged_at" < "$DELIVERED_CUTOFF" ]]; }; then
         break
       fi
       [[ "$LOCAL_ONLY" == 1 ]] || _cache_merged_pr "$root" "$cache/prs" "$n"
@@ -597,11 +612,16 @@ _snapshot_repo() {
       body=$(jq -r '.body // ""' <<<"$pr_json")
       item=$(aw_tracker_pr_item "$head" "$body" 2>/dev/null) || continue
       [[ -n "$item" ]] || continue
-      jq -cn --argjson item "$item" --argjson pr "$(_pr_object "$pr_json")" --argjson raw "$pr_json" '
+      entry=$(jq -cn --argjson item "$item" --argjson pr "$(_pr_object "$pr_json")" --argjson raw "$pr_json" '
         $item + {title: $pr.title, description: $pr.summary, summary: $pr.summary, body: ($raw.body // ""),
-                 url: $pr.url, pr: $pr | del(.summary), merged_at: $pr.merged_at, merge_sha: $pr.merge_sha}' \
-        >> "$w/done.ndjson"
-      count=$((count + 1))
+                 url: $pr.url, pr: $pr | del(.summary), merged_at: $pr.merged_at, merge_sha: $pr.merge_sha}')
+      if [[ "$done_full" != 1 ]]; then
+        printf '%s\n' "$entry" >> "$w/done.ndjson"
+        count=$((count + 1))
+      fi
+      if [[ -n "$DELIVERED_CUTOFF" && ! "$merged_at" < "$DELIVERED_CUTOFF" ]]; then
+        printf '%s\n' "$entry" >> "$w/delivered.ndjson"
+      fi
     done < <(jq -r '(. // [])[] | [(.number | tostring), (.mergedAt // "")] | @tsv' <<<"$merged_index")
   fi
 
@@ -653,6 +673,7 @@ _snapshot_repo() {
     --slurpfile orphans "$w/orphans.ndjson" \
     --slurpfile next "$w/next.ndjson" \
     --slurpfile done_items "$w/done.ndjson" \
+    --slurpfile delivered "$w/delivered.ndjson" \
     --slurpfile handoff "$w/handoff.json" \
     -f "$AW_ROOT/lib/monitor-assemble.jq"
 }

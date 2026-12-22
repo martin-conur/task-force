@@ -7,6 +7,9 @@ echo "TASK_FORCE_ROLE=${TASK_FORCE_ROLE:-} ZELLIJ_TAB=${ZELLIJ_TAB:-} TASK_FORCE
 # The radio home it was started with, `<unset>` when none (#262). Its own file:
 # claude.env lines are matched whole by existing tests.
 echo "TASK_FORCE_HOME=${TASK_FORCE_HOME-<unset>}" >> "${STUB_CALLS_DIR}/claude.home"
+# The directors task-pm found above the repo (#414), `<unset>` when none. Its
+# own file, for the same reason.
+echo "TASK_FORCE_DIRECTOR_ROLES=${TASK_FORCE_DIRECTOR_ROLES-<unset>}" >> "${STUB_CALLS_DIR}/claude.director-env"
 # The variables an agent profile sets (#355), one per line, `<unset>` when
 # absent. Its own file, for the same reason.
 for _v in TASK_FORCE_PROFILE ANTHROPIC_BASE_URL ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN \

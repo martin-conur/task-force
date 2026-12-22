@@ -711,13 +711,24 @@ task-portfolio add work ~/gits/api ~/gits/web
 task-director work            # this tab becomes director-work
 ```
 
-- **It reads, it does not act.** The `/director` prompt answers from the digest, ranks priorities across the repos, and drills into one repo (`task-monitor-snapshot --repo`, `gh` reads) only when asked. It never edits a repo, dispatches a worker, starts or stops a PM, merges, or changes tracker state: when something needs doing it tells you which PM should do it.
+- **It reads, it does not act.** The `/director` prompt answers from the digest, ranks priorities across the repos, and drills into one repo (`task-monitor-snapshot --repo`, `gh` reads) only when asked. It never edits a repo, dispatches a worker, starts or stops a PM, merges, or changes tracker state: when something needs doing it tells you which PM should do it, and its one channel to that PM is radio (below).
 - **Its own workspace.** It runs in `$TASK_FORCE_HOME/portfolios/<portfolio>/`, not in a repo. `task-director` refreshes the prompt and the radio hooks there on every launch (claude: `.claude/commands/director.md` and `.claude/settings.json`; kiro: `.kiro/agents/director.json`), and writes a `CLAUDE.md` importing the prompt once, then leaves it to you.
 - **A start like the PM's.** A fresh start prints the portfolio digest (`--local`, no forge call) and under it the previous director's handoff note. Asked to hand off, the director writes one with `task-monitor-queue handoff write --portfolio <portfolio>`.
 - **`task-pm`'s conventions.** Radio role `director-<portfolio>`, the tab renamed by its own id, one live director per portfolio (`--force` to take over), `--auto-submit`, `--profile`, `--agent`.
 - **On the board.** `task-monitor`'s overview lists directors above the repos, and `t` jumps to one's tab.
 
-Directives from the director to a repo PM, and escalations back, are phase 4 of #410. Details in [`docs/shell-commands.md`](docs/shell-commands.md#task-director).
+**Director ↔ PM radio** (#414, phase 4 of #410). A repo PM learns its directors at launch: `task-pm` looks up every portfolio holding its repo (or an `--also` repo) and exports `TASK_FORCE_DIRECTOR_ROLES`, `director-<portfolio>` space-separated, and the PM's register prints a `[director]` line naming them. In no portfolio the variable is unset and nothing about directors reaches the PM. Four intents, bodies on stdin as always:
+
+| From     | When                           | Command                                                          |
+|----------|--------------------------------|------------------------------------------------------------------|
+| Director | instruction for a repo PM      | `radio send --to pm-<reponame> --intent directive`               |
+| Director | question for a repo PM         | `radio send --to pm-<reponame> --intent status-request`          |
+| PM       | answer to a `status-request`   | `radio send --to director-<portfolio> --intent status-report`    |
+| PM       | blocked, or cross-project call | `radio send --to director --intent escalation`                   |
+
+The PM takes a `directive` as the user's delegate speaking, and confirms anything destructive with the user as for any instruction. `--to director` fans out: one message to every director in `TASK_FORCE_DIRECTOR_ROLES`, so a repo in two portfolios escalates to both; with none set, it refuses. The director surfaces an escalation to you and does not decide it on your behalf unless you told it to. It sends a directive when you tell it to, or agree to one it proposed.
+
+Details in [`docs/shell-commands.md`](docs/shell-commands.md#task-director).
 
 ## `task-monitor` — the board, live
 
@@ -973,6 +984,8 @@ These are the five transitions that make up a full PR cycle. Each one is a singl
 | PM      | PR merged                       | `radio send --to <worker-role> --intent approved-and-merged --pr <N>`  |
 
 On claude-jira, [`task-watch`](#auto-intake-task-watch) adds three more, all to the PM: `ticket-filed --issue <KEY-N>` for a labelled bug it has claimed, `watch-stopped` when an `acli` call failed and it stopped, and `handoff-requested` when it rotates the PM (#334), which the PM answers with `radio send --to watch-<reponame> --intent handoff-done` once its handoff note is written.
+
+A repo in a [portfolio](#running-several-projects-the-director) adds four more between its PM and the director: `directive` and `status-request` down, `status-report` and `escalation` up (#414).
 
 PR review *content* still lives in `gh pr comment` / `gh pr review` (or the equivalent on Jira / Notion / local); radio only carries the routing ping.
 

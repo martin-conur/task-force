@@ -135,6 +135,9 @@ handoff points:
 | Watcher  | an `acli` call failed; stopped    | `radio send --to pm --intent watch-stopped`                              |
 | Watcher  | PM rotation due                   | `radio send --to pm --intent handoff-requested`                          |
 | PM       | handoff note written              | `radio send --to watch-<reponame> --intent handoff-done`                 |
+| Director | instruction or question for a PM  | `radio send --to pm-<reponame> --intent directive` (or `status-request`) |
+| PM       | answer to a `status-request`      | `radio send --to director-<portfolio> --intent status-report`            |
+| PM       | blocked, or cross-project call    | `radio send --to director --intent escalation`                           |
 
 `--to pm` reaches this repo's PM, `pm-<reponame>`. Worker role names follow
 `worker-<reponame>-<slug>`, and reviewers `reviewer-<reponame>-pr<N>`; discover

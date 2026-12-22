@@ -749,6 +749,36 @@ The `/director` prompt ships with every loadout (`commands/director.md`,
 `agents/director.json`), so task-init installs it into repos too; it is one
 region, `director-prompt`, drift-guarded across all of them.
 
+**Director ↔ PM radio** (#414, phase 4 of #410). Two-way radio is the
+director's whole authority over a repo:
+
+- **Discovery.** `task-pm` resolves every portfolio holding its repo, or an
+  `--also` repo (`aw_portfolio_director_roles` in `lib/portfolio.sh`, matched
+  by main checkout, so a worktree path counts), and exports
+  `TASK_FORCE_DIRECTOR_ROLES`, the `director-<portfolio>` roles
+  space-separated, printing `Directors: …` before the launch. Every register
+  of the PM (fresh, `/compact`, `/clear`) prints a `[director]` line naming
+  them. In no portfolio the variable is unset, an inherited value included,
+  and nothing about directors reaches the PM; the PM prompt's `pm-director`
+  region applies only when that line was printed. A portfolio file that
+  cannot be read is skipped with a warning; discovery never stops a launch.
+- **Down: `directive` and `status-request`**, from the director to
+  `pm-<reponame>` by name. A directive is an instruction ("prioritize #X over
+  #Y"), sent when the user tells the director to or agrees to one it
+  proposed; the PM acts on it as the user's delegate and confirms anything
+  destructive with the user. A status request is a question the digest and
+  the PM's handoff note cannot answer.
+- **Up: `status-report` and `escalation`.** The PM answers a status request
+  to the director that asked (`--to director-<portfolio>`), and escalates when
+  blocked on a decision the user has not made, or one across projects, rather
+  than wait silently. `radio send --to director` fans out: one message, the
+  same body, to every director in `TASK_FORCE_DIRECTOR_ROLES`, with one
+  outcome line each; with none set it refuses (exit 2). The director surfaces
+  an escalation to the user and does not decide it unless told to.
+
+The director's `radio send` stays confirmation-gated: its allow-list is
+reads only.
+
 ## Handing the PM off (task-pm, task-monitor-queue handoff)
 
 **Handing the PM off** (#301) — from claude to kiro and back, or to a fresh PM on

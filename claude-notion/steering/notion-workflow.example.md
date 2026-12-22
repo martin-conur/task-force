@@ -116,6 +116,9 @@ handoff points:
 | PM       | PR merged                         | `radio send --to <worker-role> --intent approved-and-merged --pr <N>`    |
 | Reviewer | review done, no findings          | `radio send --to pm --intent review-complete-clean --pr <N>`             |
 | Reviewer | review done, blockers/nits posted | `radio send --to pm --intent review-complete-with-findings --pr <N>`     |
+| Director | instruction or question for a PM  | `radio send --to pm-<reponame> --intent directive` (or `status-request`) |
+| PM       | answer to a `status-request`      | `radio send --to director-<portfolio> --intent status-report`            |
+| PM       | blocked, or cross-project call    | `radio send --to director --intent escalation`                           |
 
 `--to pm` reaches this repo's PM, `pm-<reponame>`. Worker role names follow
 `worker-<reponame>-<slug>`, and reviewers `reviewer-<reponame>-pr<N>`; discover

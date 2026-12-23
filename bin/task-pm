@@ -39,6 +39,9 @@ source "$AW_ROOT/lib/profile.sh"
 # task-director (#413).
 # shellcheck source=lib/role-launch.sh
 source "$AW_ROOT/lib/role-launch.sh"
+# aw_portfolio_director_roles: the directors above this repo (#414).
+# shellcheck source=lib/portfolio.sh
+source "$AW_ROOT/lib/portfolio.sh"
 
 aw_parse_impl_flag "$@" || exit 1
 # --agent: this PM on the other installed assistant, for one launch (#293).
@@ -103,6 +106,13 @@ loadouts). Run from inside a task-force-initialized git repo.
 --profile <name>    Launch the PM with profile <name> from
                     ~/.task-force/profiles.toml (#355): a gateway's base URL,
                     model pins and the variable its key is read from.
+
+Directors (#414): when this repo, or an --also repo, is in a portfolio
+(task-portfolio), the PM is launched with TASK_FORCE_DIRECTOR_ROLES set to
+its directors, space-separated (director-<portfolio>). Directives and status
+requests come from them; `radio send --to director` escalates to every one.
+In no portfolio, the variable is unset and nothing about directors reaches
+the PM.
 
 Environment:
   TASK_WORK_MODEL   kiro only: the model the PM launches on. Unset means
@@ -247,6 +257,18 @@ done
 
 export TASK_FORCE_ROLE="$PM_ROLE"
 export ZELLIJ_TAB="$PM_ROLE"
+# The directors above this PM (#414): every portfolio holding this repo or an
+# --also repo. The PM's register names them, and `radio send --to director`
+# fans an escalation out to each. In no portfolio it is unset, an inherited
+# value included, so a single-repo PM hears nothing about directors.
+# Discovery never stops a launch: a failure means no director.
+_directors=$(aw_portfolio_director_roles "$REPO_ROOT" ${ALSO_REPOS[@]+"${ALSO_REPOS[@]}"} || true)
+if [[ -n "$_directors" ]]; then
+  export TASK_FORCE_DIRECTOR_ROLES="$_directors"
+  echo "Directors: $_directors"
+else
+  unset TASK_FORCE_DIRECTOR_ROLES
+fi
 # The SessionStart / agentSpawn hook runs `radio register` as a child of the
 # agent we're about to exec, so this export is what persists AUTO_SUBMIT into
 # pm-<reponame>.info — and `_ensure_session_file` re-reads it on every self-heal,

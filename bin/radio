@@ -16,6 +16,9 @@ usage() {
   cat <<'EOF'
 Usage:
   radio send --to ROLE --intent KIND [--pr N] [--issue N] [--repo PATH] [--body TEXT | < body]
+                                         --to pm: this repo's PM. --to director: every
+                                         director in $TASK_FORCE_DIRECTOR_ROLES, one
+                                         message each (a PM's escalation, #414)
   radio check                            list unread messages for this role. With no role in the
                                          environment it recovers one from disk, or fails loudly —
                                          never exits 0 silently while mail waits (#229)
@@ -2047,6 +2050,15 @@ cmd_register() {
   if (( fresh == 1 )) && [[ -z "$existing_alias" && "$role" == director-* ]]; then
     _print_portfolio_digest "$role" || true
   fi
+  # The directors above a PM (#414), on every register of its role, as the
+  # away mandate below: a /compact or /clear starts the PM on a context that no
+  # longer names them. task-pm sets the variable only when the repo is in a
+  # portfolio, so a single-repo PM prints nothing here.
+  if [[ -z "$existing_alias" && "$role" == pm-* && -n "${TASK_FORCE_DIRECTOR_ROLES:-}" ]]; then
+    # shellcheck disable=SC2016  # backticks are literal output, not a subshell
+    printf '[director] This repo is in a portfolio. Your director(s): %s. Act on their `directive` and answer their `status-request` (your PM prompt says how); escalate with `radio send --to director --intent escalation`.\n' \
+      "$TASK_FORCE_DIRECTOR_ROLES"
+  fi
   # The away mandate (#385), on every register of its role — fresh, /compact,
   # /clear — since each one starts the agent on a context that no longer holds
   # it. Nothing unless the role auto-submits with a note.
@@ -2883,6 +2895,40 @@ cmd_send() {
   # whichever repo, could claim it. #182's cross-repo adoption filter cannot
   # close that hole; refusing to send unattributed is what closes it.
   _require_role_or_recover send
+
+  # --to director (#414): every director above this PM, the roles task-pm put
+  # in TASK_FORCE_DIRECTOR_ROLES. One message per director, the same body each,
+  # and one outcome line per director, so an escalation reaches every portfolio
+  # the repo is in. With none set there is nobody to escalate to: refuse rather
+  # than queue into a literal `director` inbox nobody reads.
+  if [[ "$to" == director ]]; then
+    local _dirs _d
+    read -r -a _dirs <<<"${TASK_FORCE_DIRECTOR_ROLES:-}" || true
+    if (( ${#_dirs[@]} == 0 )); then
+      echo "send: --to director needs TASK_FORCE_DIRECTOR_ROLES; this role has no director (its repo is in no portfolio, or it was not launched by task-pm)" >&2
+      exit 2
+    fi
+    for _d in "${_dirs[@]}"; do
+      [[ "$_d" == director-* ]] || { echo "send: TASK_FORCE_DIRECTOR_ROLES holds '$_d', not a director-<portfolio> role" >&2; exit 2; }
+      _validate_role "$_d" || exit 2
+    done
+    if [[ "$body_set" -eq 0 ]] && [[ ! -t 0 ]]; then
+      body=$(cat)
+    fi
+    local _args=(--intent "$intent" --body "$body")
+    [[ -n "$pr"    ]] && _args+=(--pr "$pr")
+    [[ -n "$issue" ]] && _args+=(--issue "$issue")
+    [[ -n "$repo"  ]] && _args+=(--repo "$repo")
+    _log "send: --to director fans out to ${_dirs[*]}"
+    printf 'radio: --to director → %s\n' "${_dirs[*]}"
+    # Each in a subshell, since a send exits on a usage error: one director's
+    # failure must not cost the others the message; any failure is ours too.
+    local _rc=0
+    for _d in "${_dirs[@]}"; do
+      ( cmd_send --to "$_d" "${_args[@]}" </dev/null ) || _rc=$?
+    done
+    return "$_rc"
+  fi
 
   # --to pm compat shim (#165): resolve `pm` to the repo-scoped pm-<reponame>
   # role. `pm` is the stable wire format (RC-1), so this runs on every PM-bound

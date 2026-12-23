@@ -51,6 +51,9 @@
 #   aw_portfolio_history_dir <name>    where the digest keeps its daily history
 #   aw_portfolio_workspace <name>      the director's workspace (#413)
 #   aw_portfolio_handoff_file <name>   the director's handoff note (#413)
+#   aw_portfolio_containing <repo>...  the portfolios holding any of the repos (#414)
+#   aw_portfolio_director_roles <repo>...
+#                                      their directors, `director-<name>` space-separated
 
 # shellcheck source=lib/repo-name.sh
 source "$(dirname "${BASH_SOURCE[0]}")/repo-name.sh"
@@ -289,4 +292,44 @@ aw_portfolio_workspace() {
 # The director's handoff note (#413), in task-monitor-queue's handoff format.
 aw_portfolio_handoff_file() {
   printf '%s/handoff.md' "$(aw_portfolio_workspace "$1")"
+}
+
+# aw_portfolio_containing <repo>...
+#
+# Every portfolio holding any of the repos, one name per line, sorted, each
+# once (#414). A repo is named by any path inside it, a worktree included: it is
+# compared by its main checkout, as aw_portfolio_repos resolves entries. A path
+# in no git repo matches nothing. A portfolio whose file cannot be read is
+# skipped, saying so on stderr: one bad file must not cost every PM its
+# director.
+aw_portfolio_containing() {
+  local want="" repo root name repos
+  for repo in "$@"; do
+    root=$(_aw_portfolio_main_root "$repo") || continue
+    want="${want}${root}"$'\n'
+  done
+  [[ -n "$want" ]] || return 0
+  while IFS= read -r name; do
+    # A hand-made file whose name is no radio role segment has no director.
+    aw_portfolio_valid_name "$name" || continue
+    if ! repos=$(aw_portfolio_repos "$name"); then
+      echo "Warning: skipping portfolio '$name': its file cannot be read" >&2
+      continue
+    fi
+    [[ -n "$repos" ]] || continue
+    if awk 'NR == FNR { want[$0] = 1; next } ($0 in want) { found = 1; exit } END { exit !found }' \
+        <(printf '%s' "$want") <(printf '%s\n' "$repos"); then
+      printf '%s\n' "$name"
+    fi
+  done < <(aw_portfolio_names)
+}
+
+# aw_portfolio_director_roles <repo>...
+#
+# The radio roles of the directors above the repos (#414), `director-<name>`
+# for each portfolio aw_portfolio_containing names, space-separated on one
+# line; nothing when the repos are in no portfolio. task-pm exports it as
+# TASK_FORCE_DIRECTOR_ROLES.
+aw_portfolio_director_roles() {
+  aw_portfolio_containing "$@" | awk 'NF { printf "%s%s", (n++ ? " " : ""), "director-" $0 }'
 }

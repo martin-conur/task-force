@@ -7,6 +7,7 @@
 #   aw_zellij_session_running <session>   (#291)
 #   aw_zellij_own_tab_id   (#358)
 #   aw_bounded <secs> <cmd...>, aw_zellij_bounded   (#384)
+#   aw_in_zellij   (#419)
 #
 # Every zellij call here goes through aw_zellij, so a launcher that sets
 # AW_ZELLIJ_SESSION drives that session instead of the one it runs in (#291).
@@ -102,10 +103,58 @@ aw_zellij_bounded() {
   return "$rc"
 }
 
+# `zellij list-sessions --no-formatting`, bounded, for aw_zellij_session_listed.
+# Never `-s`: the list is the same from every session.
+aw_zellij_list_sessions() {
+  AW_ZELLIJ_SESSION="" aw_zellij_bounded list-sessions --no-formatting
+}
+
+# region:zellij-presence
+# aw_in_zellij: true when this process runs inside a zellij session it can
+# drive (#419). zellij exports ZELLIJ, ZELLIJ_SESSION_NAME and ZELLIJ_PANE_ID
+# together, but a process that rebuilds its environment (a Claude Code session
+# restarted in its tab) can keep the last two and lose ZELLIJ. ZELLIJ's value is
+# never read: `zellij action` takes its target from ZELLIJ_SESSION_NAME. So with
+# ZELLIJ unset, a ZELLIJ_SESSION_NAME that `zellij list-sessions` reports as
+# live counts as inside; one that names a dead or absent session does not. The
+# verdict is worked out once per run and the fallback logged once
+# (`zellij-env:`); a caller that runs it in $(…) subshells sets
+# AW_ZELLIJ_ENV_CACHE to a per-run file so it holds across them.
+# aw_zellij_list_sessions (bounded) and aw_radio_log are each file's own.
+aw_zellij_session_listed() {
+  local name="$1"
+  [[ -n "$name" ]] || return 1
+  command -v zellij >/dev/null 2>&1 || return 1
+  aw_zellij_list_sessions 2>/dev/null \
+    | awk -v n="$name" '!/EXITED/ && $1 == n { f = 1 } END { exit(f ? 0 : 1) }'
+}
+
+aw_in_zellij() {
+  [[ -z "${ZELLIJ:-}" ]] || return 0
+  local name="${ZELLIJ_SESSION_NAME:-}" verdict="${AW_IN_ZELLIJ_VERDICT:-}"
+  [[ -n "$name" ]] || return 1
+  if [[ -z "$verdict" && -n "${AW_ZELLIJ_ENV_CACHE:-}" ]]; then
+    verdict=$(cat "$AW_ZELLIJ_ENV_CACHE" 2>/dev/null || true)
+  fi
+  if [[ -z "$verdict" ]]; then
+    verdict=no
+    if aw_zellij_session_listed "$name"; then
+      verdict=yes
+      aw_radio_log "zellij-env: ZELLIJ unset, using ZELLIJ_SESSION_NAME=$name"
+    fi
+    if [[ -n "${AW_ZELLIJ_ENV_CACHE:-}" ]]; then
+      printf '%s' "$verdict" >"$AW_ZELLIJ_ENV_CACHE" 2>/dev/null || true
+    fi
+  fi
+  AW_IN_ZELLIJ_VERDICT="$verdict"
+  [[ "$verdict" == yes ]]
+}
+# endregion:zellij-presence
+
 # True when there is a zellij session to talk to: the one we run in, or the
 # one AW_ZELLIJ_SESSION names.
 aw_zellij_reachable() {
-  [[ -n "${ZELLIJ:-}" || -n "${AW_ZELLIJ_SESSION:-}" ]]
+  aw_in_zellij || [[ -n "${AW_ZELLIJ_SESSION:-}" ]]
 }
 
 # True when stdin is exactly one JSON array: a stream of several values fails

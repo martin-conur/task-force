@@ -81,7 +81,7 @@ aw_role_retire() {
 # zellij, nothing.
 aw_role_rename_tab() {
   local tab_id="$1" role="$2" launcher="$3" why
-  [[ -n "${ZELLIJ:-}" ]] || return 0
+  aw_in_zellij || return 0
   if [[ -n "$tab_id" ]]; then
     zellij action rename-tab-by-id "$tab_id" "$role" >/dev/null 2>&1 || true
     return 0

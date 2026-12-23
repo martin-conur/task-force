@@ -215,7 +215,7 @@ RADIO="$BIN_DIR/radio"
 # This PM's own tab (#358), by the pane we run in, not by focus: the user may
 # have switched tabs since starting task-pm. Empty when it cannot be told.
 PM_TAB_ID=""
-[[ -n "${ZELLIJ:-}" ]] && PM_TAB_ID=$(aw_zellij_own_tab_id || true)
+aw_in_zellij && PM_TAB_ID=$(aw_zellij_own_tab_id || true)
 if [[ -z "$FORCE" ]]; then
   aw_role_refuse_if_live "$RADIO" "$PM_ROLE" "$PM_TAB_ID" PM "for this repo" task-pm || exit 1
 fi

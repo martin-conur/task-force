@@ -168,7 +168,7 @@ fi
 ROLE="director-$PORTFOLIO"
 RADIO="$BIN_DIR/radio"
 TAB_ID=""
-[[ -n "${ZELLIJ:-}" ]] && TAB_ID=$(aw_zellij_own_tab_id || true)
+aw_in_zellij && TAB_ID=$(aw_zellij_own_tab_id || true)
 if [[ -z "$FORCE" ]]; then
   aw_role_refuse_if_live "$RADIO" "$ROLE" "$TAB_ID" director "for portfolio $PORTFOLIO" \
     "task-director $PORTFOLIO" || exit 1

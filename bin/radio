@@ -145,7 +145,10 @@ aw_bounded() {
 # The flag is a file because most callers run in $(…), whose variables die
 # with the subshell; it is keyed by this process and removed at its exit.
 ZJ_STALL_FILE="$RADIO_HOME/.zellij-stalled.$$"
-trap 'rm -f "$ZJ_STALL_FILE" 2>/dev/null || true' EXIT
+# aw_in_zellij's verdict for this run (#419), kept the same way and for the
+# same reason: a list-sessions and one `zellij-env:` line per run, not per $(…).
+AW_ZELLIJ_ENV_CACHE="$RADIO_HOME/.zellij-env.$$"
+trap 'rm -f "$ZJ_STALL_FILE" "$AW_ZELLIJ_ENV_CACHE" 2>/dev/null || true' EXIT
 
 _zj() {
   local secs="${TASK_FORCE_ZELLIJ_TIMEOUT:-3}" rc=0 what="${1:-}"
@@ -158,6 +161,53 @@ _zj() {
   fi
   return "$rc"
 }
+
+# The two primitives the shared zellij-presence region below calls, radio's
+# own: the stall-aware _zj, and radio's log.
+aw_zellij_list_sessions() { _zj list-sessions --no-formatting; }
+aw_radio_log() { _log "$1"; }
+
+# region:zellij-presence
+# aw_in_zellij: true when this process runs inside a zellij session it can
+# drive (#419). zellij exports ZELLIJ, ZELLIJ_SESSION_NAME and ZELLIJ_PANE_ID
+# together, but a process that rebuilds its environment (a Claude Code session
+# restarted in its tab) can keep the last two and lose ZELLIJ. ZELLIJ's value is
+# never read: `zellij action` takes its target from ZELLIJ_SESSION_NAME. So with
+# ZELLIJ unset, a ZELLIJ_SESSION_NAME that `zellij list-sessions` reports as
+# live counts as inside; one that names a dead or absent session does not. The
+# verdict is worked out once per run and the fallback logged once
+# (`zellij-env:`); a caller that runs it in $(…) subshells sets
+# AW_ZELLIJ_ENV_CACHE to a per-run file so it holds across them.
+# aw_zellij_list_sessions (bounded) and aw_radio_log are each file's own.
+aw_zellij_session_listed() {
+  local name="$1"
+  [[ -n "$name" ]] || return 1
+  command -v zellij >/dev/null 2>&1 || return 1
+  aw_zellij_list_sessions 2>/dev/null \
+    | awk -v n="$name" '!/EXITED/ && $1 == n { f = 1 } END { exit(f ? 0 : 1) }'
+}
+
+aw_in_zellij() {
+  [[ -z "${ZELLIJ:-}" ]] || return 0
+  local name="${ZELLIJ_SESSION_NAME:-}" verdict="${AW_IN_ZELLIJ_VERDICT:-}"
+  [[ -n "$name" ]] || return 1
+  if [[ -z "$verdict" && -n "${AW_ZELLIJ_ENV_CACHE:-}" ]]; then
+    verdict=$(cat "$AW_ZELLIJ_ENV_CACHE" 2>/dev/null || true)
+  fi
+  if [[ -z "$verdict" ]]; then
+    verdict=no
+    if aw_zellij_session_listed "$name"; then
+      verdict=yes
+      aw_radio_log "zellij-env: ZELLIJ unset, using ZELLIJ_SESSION_NAME=$name"
+    fi
+    if [[ -n "${AW_ZELLIJ_ENV_CACHE:-}" ]]; then
+      printf '%s' "$verdict" >"$AW_ZELLIJ_ENV_CACHE" 2>/dev/null || true
+    fi
+  fi
+  AW_IN_ZELLIJ_VERDICT="$verdict"
+  [[ "$verdict" == yes ]]
+}
+# endregion:zellij-presence
 
 _compact_now() { date -u +%Y%m%d-%H%M%S; }
 
@@ -730,7 +780,7 @@ _zellij_pane_in_tab() {
 # value is not a terminal pane id. zellij spells a terminal pane `N` or
 # `terminal_N`, and `write-chars --pane-id N` means the terminal one.
 _env_pane_id() {
-  [[ -n "${ZELLIJ:-}" ]] || return 0
+  aw_in_zellij || return 0
   local p="${ZELLIJ_PANE_ID:-}"
   p="${p#terminal_}"
   case "$p" in *[!0-9]*|"") return 0 ;; esac
@@ -809,10 +859,8 @@ _zellij_tab_name_by_id() {
 _zellij_session_alive() {
   local name="$1"
   [[ -n "$name" ]] || return 1
-  [[ -n "${ZELLIJ:-}" ]] || return 1
-  command -v zellij >/dev/null 2>&1 || return 1
-  _zj list-sessions --no-formatting 2>/dev/null \
-    | awk -v n="$name" '!/EXITED/ && $1 == n { f = 1 } END { exit(f ? 0 : 1) }'
+  aw_in_zellij || return 1
+  aw_zellij_session_listed "$name"
 }
 
 # The load-bearing #167 check, shared by cmd_send and _rename_tab. Given a
@@ -1210,7 +1258,7 @@ _ensure_session_file() {
   # Invariant: a re-seed must never produce an empty TAB_ID while a valid
   # binding exists on disk.
   local tab_id="" tab_id_src=none
-  if [[ -n "${ZELLIJ:-}" ]] && command -v zellij >/dev/null 2>&1; then
+  if aw_in_zellij && command -v zellij >/dev/null 2>&1; then
     tab_id=$(_zellij_tab_id_by_name "$ZELLIJ_TAB" || true)
     [[ -z "$tab_id" ]] || tab_id_src=zellij
   fi
@@ -1334,14 +1382,14 @@ _touch_session() {
 }
 
 # Prefix the role's recorded zellij tab with an emoji reflecting STATE. No-op
-# silently if zellij isn't running, $ZELLIJ is unset, we have no TAB= in the
-# session file, or the calling pane is on a different tab than the role's tab
-# (defense in depth — see the $ZELLIJ_TAB safeguard below). On success, also
-# rewrite TAB= in the session file so subsequent lookups match the visible
-# tab name (#95, #102).
+# silently if zellij isn't running, we are not inside it (aw_in_zellij), we
+# have no TAB= in the session file, or the calling pane is on a different tab
+# than the role's tab (defense in depth — see the $ZELLIJ_TAB safeguard
+# below). On success, also rewrite TAB= in the session file so subsequent
+# lookups match the visible tab name (#95, #102).
 _rename_tab() {
   local new_state="$1"
-  [[ -n "${ZELLIJ:-}" ]] || return 0
+  aw_in_zellij || return 0
   command -v zellij >/dev/null 2>&1 || return 0
   [[ -n "${TASK_FORCE_ROLE:-}" ]] || return 0
 
@@ -1644,7 +1692,7 @@ cmd_register() {
   # later send/rename detect a TAB_ID that outlived a restart via the identity
   # check in _live_tab_id. Empty outside zellij / when unresolved.
   local tab_id="" tab_id_src=none zsession="${ZELLIJ_SESSION_NAME:-}"
-  if [[ -n "${ZELLIJ:-}" ]] && command -v zellij >/dev/null 2>&1; then
+  if aw_in_zellij && command -v zellij >/dev/null 2>&1; then
     tab_id=$(_zellij_tab_id_by_name "$tab" || true)
     [[ -z "$tab_id" ]] || tab_id_src=zellij
   fi
@@ -3105,7 +3153,7 @@ _kiro_busy_stale_secs() {
 # heartbeat calls dead (#370), and a kiro role stuck busy (#322).
 _stale_role_tab_open() {
   local rs="$1" rtab rc=0
-  [[ -n "${ZELLIJ:-}" ]] || return 1
+  aw_in_zellij || return 1
   rtab=$(_session_field "$rs" TAB || true)
   [[ -n "$rtab" && -n "$(_session_field "$rs" TAB_ID || true)" ]] || return 1
   _live_tab_id "$rs" "$(_strip_tab_prefix "$rtab")" >/dev/null || rc=$?
@@ -3168,8 +3216,8 @@ _send_wake() {
 _resolve_wake_pane() {
   local rs="$1" to="$2" pfx="$3" tail="$4" rtab rtab_id rc rec_pane rpane
   WAKE_TAB_ID="" WAKE_PANE_ID="" WAKE_PANE_SRC="" WAKE_FAIL=""
-  if [[ -z "${ZELLIJ:-}" ]]; then
-    _log "$pfx: \$ZELLIJ unset — skipping zellij wake ${tail#queued }"
+  if ! aw_in_zellij; then
+    _log "$pfx: \$ZELLIJ unset${ZELLIJ_SESSION_NAME:+ and ZELLIJ_SESSION_NAME=$ZELLIJ_SESSION_NAME is not a live session} — skipping zellij wake ${tail#queued }"
     WAKE_FAIL="sender is not in a zellij session"
     return 1
   fi

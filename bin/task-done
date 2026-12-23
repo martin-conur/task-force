@@ -291,10 +291,10 @@ fi
 # back to the radio session file for workers whose task-work pre-dates the
 # $INFO_FILE TAB_ID write.
 _WORKER_TAB_ID=""
-if [[ -n "${ZELLIJ:-}" && -f "$INFO_FILE" ]]; then
+if aw_in_zellij && [[ -f "$INFO_FILE" ]]; then
   _WORKER_TAB_ID=$(awk -F= '/^TAB_ID=/ { print $2; exit }' "$INFO_FILE")
 fi
-if [[ -z "$_WORKER_TAB_ID" && -n "${ZELLIJ:-}" ]]; then
+if [[ -z "$_WORKER_TAB_ID" ]] && aw_in_zellij; then
   _SESSION_FILE="$RADIO_DIR/sessions/${OWN_ROLE}.info"
   if [[ -f "$_SESSION_FILE" ]]; then
     _WORKER_TAB_ID=$(awk -F= '/^TAB_ID=/ { print $2; exit }' "$_SESSION_FILE")
@@ -305,7 +305,7 @@ fi
 # capture failing, which it reports and logs as `tab-id:` at launch (#242).
 _TAB_ID_MISS=""
 if [[ -z "$_WORKER_TAB_ID" ]]; then
-  if [[ -z "${ZELLIJ:-}" ]]; then
+  if ! aw_in_zellij; then
     _TAB_ID_MISS="task-done is not running inside zellij (\$ZELLIJ unset)"
   elif [[ ! -f "$INFO_FILE" ]]; then
     _TAB_ID_MISS="no sidecar at $INFO_FILE (branch '$BRANCH')"

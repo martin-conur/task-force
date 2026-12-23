@@ -37,6 +37,11 @@ setup_suite() {
   # launched from inside zellij would otherwise record the developer's own pane
   # into every fixture; tests that exercise it set one per invocation.
   unset ZELLIJ_PANE_ID
+  # With $ZELLIJ unset, a ZELLIJ_SESSION_NAME naming a live session counts as
+  # inside zellij (#419). Inherited from a developer's zellij, it would point a
+  # test that unsets ZELLIJ at that real session, and make local runs differ
+  # from CI. Tests of the fallback set one per test.
+  unset ZELLIJ_SESSION_NAME
 
   if [[ -n "${TASK_FORCE_HOME:-}" ]]; then
     # Caller supplied one (CI, or a developer pinning a scratch dir): honour

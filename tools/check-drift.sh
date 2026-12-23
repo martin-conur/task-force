@@ -43,6 +43,7 @@ GROUPS_DEFAULT=(
   "install-shared-symlinks|install-shared-symlinks|claude-gh/install.sh claude-jira/install.sh claude-local/install.sh claude-notion/install.sh kiro-gh/install.sh kiro-local/install.sh kiro-notion/install.sh"
   "agent-proc-match|agent-proc-match|lib/worktree-procs.sh bin/radio"
   "zellij-deadline|zellij-deadline|lib/zellij-tab.sh bin/radio"
+  "zellij-presence|zellij-presence|lib/zellij-tab.sh bin/radio"
   "pm-away-mode|pm-away-mode|.claude/commands/pm.md claude-gh/commands/pm.md claude-jira/commands/pm.md claude-local/commands/pm.md claude-notion/commands/pm.md kiro-gh/agents/pm.json kiro-local/agents/pm.json kiro-notion/agents/pm.json"
   "pm-radio-protocol|pm-radio-protocol|.claude/commands/pm.md claude-gh/commands/pm.md claude-jira/commands/pm.md claude-local/commands/pm.md claude-notion/commands/pm.md kiro-gh/agents/pm.json kiro-local/agents/pm.json kiro-notion/agents/pm.json"
   "pm-director|pm-director|.claude/commands/pm.md claude-gh/commands/pm.md claude-jira/commands/pm.md claude-local/commands/pm.md claude-notion/commands/pm.md kiro-gh/agents/pm.json kiro-local/agents/pm.json kiro-notion/agents/pm.json"

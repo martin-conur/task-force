@@ -23,6 +23,10 @@ def first_sentence:
 
 .generated_at as $now
 | .repos[0] as $r
+# One PM's view (task-monitor-snapshot --pm-role, #415): set when the repo
+# has stream PMs, and then the other PMs' work is left out, so say so.
+| ($r.pm_view.others // []) as $others
+| ($r.pm_view.stream // null) as $stream
 | if $r == null then empty
   elif $part == "handoff" then
     # The previous PM's note (task-monitor-queue handoff write), with its age.
@@ -32,9 +36,15 @@ def first_sentence:
       + (if .written_at then ", written \(age(.written_at; $now)) ago (\(.written_at))" else "" end) + ":",
       (.text | split("\n")[] | if . == "" then "" else "  " + . end)
   else
-  "[board] \($r.name): what task-monitor knows, read from disk with no forge call"
+  "[board] \($r.name)"
+    + (if $stream then " stream \($stream) (\($r.pm_view.role))" else "" end)
+    + ": what task-monitor knows, read from disk with no forge call"
     + (if $r.forge.fetched_at then " (PR state as of \(age($r.forge.fetched_at; $now)) ago)"
        else " (the forge has not been asked yet)" end) + ".",
+    (if ($others | length) > 0 then
+       "Other PMs on this repo, whose work is not listed here: "
+       + ($others | map("\(.role) (\(.in_flight) in flight)") | join(", ")) + "."
+     else empty end),
     (if $r.attention.active then
        "Attention: " + ([$r.attention.signals[].text] | join(" · "))
      else empty end),
@@ -46,13 +56,16 @@ def first_sentence:
           + ": \(.status | status_words)")
      else "In flight: nothing." end),
     (if ($r.next.items | length) > 0 then
-       "Next (\(if $r.next.source == "queue" then "PM queue" else "tracker backlog" end)):",
+       "Next (\(if $r.next.source == "queue" then (if $stream then "this stream's queue" else "PM queue" end)
+                elif ($others | length) > 0 then "tracker backlog, shared by every PM on this repo"
+                else "tracker backlog" end)):",
        ($r.next.items | to_entries[]
         | "  \(.key + 1). \(.value | item_label) \(.value.title // "" | clip(90))"
           + (if .value.note then ": \(.value.note | clip(120))" else "" end))
+     elif $stream then "Next: nothing in this stream's queue. The tracker backlog is shared by every PM on this repo."
      else "Next: nothing queued." end),
     (if ($r.done.items | length) > 0 then
-       "Done (the last \($r.done.window_hours // 24)h, or the last \($r.done.min_items // 10) if that is more):",
+       "Done\(if ($others | length) > 0 then ", every PM's" else "" end) (the last \($r.done.window_hours // 24)h, or the last \($r.done.min_items // 10) if that is more):",
        ($r.done.items[]
         | "  \(item_label) \(.title // "" | clip(90))"
           + (if .pr.number then " (PR #\(.pr.number))" else "" end)

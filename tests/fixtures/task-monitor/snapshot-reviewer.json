@@ -37,6 +37,7 @@
           "branch": "task/issue-5",
           "base": "main",
           "worktree": "/src/widgets-worktrees/issue-5",
+          "pm_role": "pm-widgets",
           "label": "#5",
           "number": 5,
           "url": "https://github.com/acme/widgets/issues/5",
@@ -105,6 +106,7 @@
           ]
         }
       ],
+      "streams": [],
       "orphans": [],
       "next": {
         "source": "none",

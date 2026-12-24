@@ -16,9 +16,11 @@ usage() {
   cat <<'EOF'
 Usage:
   radio send --to ROLE --intent KIND [--pr N] [--issue N] [--repo PATH] [--body TEXT | < body]
-                                         --to pm: this repo's PM. --to director: every
-                                         director in $TASK_FORCE_DIRECTOR_ROLES, one
-                                         message each (a PM's escalation, #414)
+                                         --to pm: this repo's PM, or the stream PM that
+                                         dispatched you (task-pm --stream, #415).
+                                         --to director: every director in
+                                         $TASK_FORCE_DIRECTOR_ROLES, one message each
+                                         (a PM's escalation, #414)
   radio check                            list unread messages for this role. With no role in the
                                          environment it recovers one from disk, or fails loudly —
                                          never exits 0 silently while mail waits (#229)
@@ -425,6 +427,7 @@ _accept_recovered_role() {
 #
 # PM arm: `pm-<reponame>` is how task-pm names the PM, but the main checkout is
 # also where a plain `claude` runs, so this candidate is corroboration-gated.
+# A stream PM's tab (`pm-<reponame>-<stream>`, #415) is its own candidate.
 _recover_role() {
   _RECOVERED_ROLE=""; _RECOVERED_ROLE_SRC=""
   local repo rn slug info_file recorded
@@ -460,6 +463,13 @@ _recover_role() {
     return 1
   done
 
+  # A stream PM (task-pm --stream, #415) named its tab after its role, and
+  # ZELLIJ_TAB says so: never let it fall back to the default PM's address.
+  case "${ZELLIJ_TAB:-}" in
+    "pm-${rn}-"?*)
+      _accept_recovered_role "$ZELLIJ_TAB" "ZELLIJ_TAB in the main checkout of $rn (stream PM)" 1 && return 0
+      return 1 ;;
+  esac
   _accept_recovered_role "pm-${rn}" "main checkout of $rn" 1 && return 0
   return 1
 }
@@ -2115,7 +2125,8 @@ cmd_register() {
   fi
 }
 
-# Print the board digest for <repo>: `task-monitor-snapshot --local --brief`,
+# Print the board digest for <repo>: `task-monitor-snapshot --local --brief
+# --pm-role <role>`,
 # which reads disk and the last full run's cache and never calls the forge, so
 # a PM start stays fast and works offline. The snapshot lives beside this
 # script. A failed or missing snapshot prints nothing and is only logged: the
@@ -2127,7 +2138,9 @@ _print_board_digest() {
   [[ -n "$repo" && -d "$repo" ]] || return 0
   snap=$(_sibling task-monitor-snapshot)
   [[ -x "$snap" ]] || { _log "register: no board digest role=$role (no $snap)"; return 0; }
-  if out=$("$snap" --local --brief --repo "$repo" 2>/dev/null) && [[ -n "$out" ]]; then
+  # --pm-role (#415): the digest is this PM's — its own in-flight work, queue
+  # and note — when the repo has stream PMs; with none it is the whole repo.
+  if out=$("$snap" --local --brief --repo "$repo" --pm-role "$role" 2>/dev/null) && [[ -n "$out" ]]; then
     printf '%s\n' "$out"
     _log "register: printed board digest ($(printf '%s\n' "$out" | wc -l | tr -d ' ') lines) role=$role"
   else
@@ -2790,6 +2803,7 @@ _send_outcome_wake_failed() {
 # Resolution order — each step wins only when its target is actually registered:
 #   1. $TASK_FORCE_PM_ROLE          — launch-time identity, if that role is live
 #   2. derive from the sender's identity (worker-<repo>-… / reviewer-<repo>-…):
+#        a'. its worktree sidecar's PM_ROLE=: a stream PM's agent (#415)
 #        a. the sender session's persisted REPO_NAME= (worktree-proof, RC-2),
 #           falling back to basename(REPO=) for pre-RC-2 sessions
 #        b. the longest registered `pm-<name>` whose <name> prefixes the sender's
@@ -2803,6 +2817,23 @@ _send_outcome_wake_failed() {
 # a command-substitution subshell — which would drop the _VIA assignment).
 _PM_RESOLVE_RESULT=""
 _PM_RESOLVE_VIA=""
+
+# The PM a worker or reviewer reports to, from its worktree's sidecar (#415):
+# `<worktree-base>/.<slug>.info`'s PM_ROLE=, which task-work and task-reviewer
+# write only for a stream PM's agents. $1 is the sender session's REPO=, its
+# worktree. Empty when there is no sidecar, no such line, or a malformed role.
+_sidecar_pm_role() {
+  local wt="$1" f role
+  [[ -n "$wt" ]] || return 0
+  f="$(dirname "$wt")/.$(basename "$wt").info"
+  [[ -f "$f" ]] || return 0
+  role=$(awk -F= '/^PM_ROLE=/ { print $2; exit }' "$f" 2>/dev/null || true)
+  if [[ "$role" == pm-* ]] && _validate_role "$role" 2>/dev/null; then
+    printf '%s' "$role"
+  fi
+  return 0
+}
+
 _resolve_pm_target() {
   _PM_RESOLVE_RESULT="pm"
   _PM_RESOLVE_VIA=""
@@ -2835,14 +2866,30 @@ _resolve_pm_target() {
     worker-*|reviewer-*)
       # 2a. sender session persisted REPO_NAME= (worktree-proof), else legacy
       #     basename(REPO=) for sessions written before RC-2.
-      local sf rn="" repo
+      local sf rn="" repo="" sidecar_pm
       sf=$(_session_file "$sender")
       if [[ -f "$sf" ]]; then
+        repo=$(_session_field "$sf" REPO || true)
         rn=$(_session_field "$sf" REPO_NAME || true)
         if [[ -z "$rn" ]]; then
-          repo=$(_session_field "$sf" REPO || true)
           [[ -n "$repo" ]] && rn=$(_sanitize_role_segment "$(basename "$repo")")
         fi
+      fi
+      # 2a'. the worktree sidecar's PM_ROLE= (#415): a stream PM's worker or
+      #      reviewer reports to that PM even when the launch env is gone (a
+      #      resumed session). It wins over the repo's default PM; unregistered,
+      #      it is still where the message queues, never the default PM.
+      sidecar_pm=$(_sidecar_pm_role "$repo")
+      if [[ -n "$sidecar_pm" ]]; then
+        [[ -z "$candidate" ]] && candidate="$sidecar_pm"
+        if [[ -f "$(_session_file "$sidecar_pm")" ]]; then
+          _PM_RESOLVE_RESULT="$sidecar_pm"
+          _PM_RESOLVE_VIA="sidecar PM_ROLE=${sidecar_pm}"
+          return 0
+        fi
+        _PM_RESOLVE_RESULT="$candidate"
+        _PM_RESOLVE_VIA="unregistered (${candidate})"
+        return 0
       fi
       if [[ -n "$rn" ]]; then
         [[ -z "$candidate" ]] && candidate="pm-${rn}"
@@ -2853,7 +2900,7 @@ _resolve_pm_target() {
         fi
       fi
       # 2b. longest registered pm-<name> whose <name> prefixes the sender slug.
-      if _resolve_pm_by_slug_split "$sender"; then
+      if _resolve_pm_by_slug_split "$sender" "$rn"; then
         return 0
       fi
       ;;
@@ -2884,14 +2931,25 @@ _resolve_pm_target() {
 # warn (log + stderr) and return non-zero so resolution falls through rather than
 # guessing. Sets $_PM_RESOLVE_RESULT / $_PM_RESOLVE_VIA and returns 0 on a
 # unique match; returns 1 otherwise.
+#
+# Only a repo's default PM is a candidate (#415): a session whose REPO_NAME=
+# says it is a stream PM (`pm-<repo>-<stream>` registered from repo <repo>) is
+# skipped, or `pm-api-web` would win `worker-api-web-fix`, a default-PM worker
+# of repo api. With the sender's repo name <rn> known, a PM of another repo is
+# skipped too. A session with no REPO_NAME= (pre-RC-2) is judged by its name.
 _resolve_pm_by_slug_split() {
-  local sender="$1"
+  local sender="$1" rn="${2:-}"
   local rest="${sender#worker-}"; rest="${rest#reviewer-}"
-  local pf name best="" ambiguous=0
+  local pf name prn best="" ambiguous=0
   shopt -s nullglob
   for pf in "$SESSIONS_DIR"/pm-*.info; do
     name=$(basename "$pf" .info); name="${name#pm-}"
     [[ -n "$name" ]] || continue
+    prn=$(_session_field "$pf" REPO_NAME || true)
+    if [[ -n "$prn" ]]; then
+      [[ "$prn" == "$name" ]] || continue
+      [[ -z "$rn" || "$prn" == "$rn" ]] || continue
+    fi
     [[ "$rest" == "$name" || "$rest" == "$name-"* ]] || continue
     if [[ -z "$best" ]]; then
       best="$name"
@@ -3684,6 +3742,8 @@ _dead_letter_inbox() {
 #   1. `repo:` — what #182 routes on. Authoritative, but cmd_send only writes it
 #      when --repo was passed, and none of the documented send commands do, so on
 #      its own it would leave nearly every real message unscoped.
+#      Its owner is `pm-<repo>`, unless the sender or the dead role is a stream
+#      PM of that repo (`pm-<repo>-<stream>`, #415), which owns its own mail.
 #   2. `from:`, when the sender was a PM. This is the signal that actually fires:
 #      the stranded mail is overwhelmingly PM→worker `approved-and-merged` /
 #      `changes-requested`, and the PM that sent a ping is exactly the one who
@@ -3697,12 +3757,22 @@ _dead_letter_inbox() {
 # backlog entry, and the report names the roles so a reader can tell whose it is.
 _dead_letter_owner() {
   local f="$1" dead_role="$2" repo from
+  from=$(_msg_field "$f" from)
   repo=$(_msg_field "$f" repo)
   if [[ -n "$repo" ]]; then
     repo=$(_sanitize_role_segment "$(basename "$repo")")
-    if [[ -n "$repo" ]]; then printf 'pm-%s' "$repo"; return 0; fi
+    if [[ -n "$repo" ]]; then
+      # A stream PM of that repo (#415), sender or dead role, owns its own
+      # report: the default PM neither sent nor was sent that mail.
+      if [[ "$from" == "pm-$repo-"?* ]] && _validate_role "$from" 2>/dev/null; then
+        printf '%s' "$from"; return 0
+      fi
+      if [[ "$dead_role" == "pm-$repo-"?* ]]; then
+        printf '%s' "$dead_role"; return 0
+      fi
+      printf 'pm-%s' "$repo"; return 0
+    fi
   fi
-  from=$(_msg_field "$f" from)
   if [[ "$from" == pm-* ]] && _validate_role "$from" 2>/dev/null; then
     printf '%s' "$from"; return 0
   fi

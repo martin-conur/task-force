@@ -320,6 +320,14 @@ printf 'BASE_BRANCH=%s\nSLUG=%s\n%s=%s\nAGENT=%s\n' "$BASE_BRANCH" "$SLUG" "$INF
 # The profile's name, never its values: task-recreate-worker relaunches on it,
 # and task-monitor shows it (#355). The key stays in the user's environment.
 [[ -n "${AW_PROFILE_NAME:-}" ]] && printf 'PROFILE=%s\n' "$AW_PROFILE_NAME" >> "$INFO_FILE"
+# The PM this worker reports to, when it is a stream's (task-pm --stream,
+# #415): task-recreate-worker relaunches it reporting there, and the board
+# shows it under that PM. Absent means the repo's default PM, as before.
+_pm_repo=$(aw_main_repo_name "$REPO_ROOT")
+DISPATCH_PM_ROLE=$(aw_dispatching_pm_role "$_pm_repo")
+if [[ "$DISPATCH_PM_ROLE" != "pm-$_pm_repo" ]]; then
+  printf 'PM_ROLE=%s\n' "$DISPATCH_PM_ROLE" >> "$INFO_FILE"
+fi
 
 aw_tracker_post_worktree "$REPO_ROOT" "$SLUG" "$BRANCH" "$WORKTREE_DIR" "$TASK_REF"
 
@@ -372,8 +380,10 @@ RADIO_ENV_PREFIX="TASK_FORCE_ROLE=$(printf %q "$TASK_FORCE_ROLE_VALUE") ZELLIJ_T
 # The repo-scoped PM address (#165): `radio send --to pm` in the worker prompt
 # is resolved by radio's shim; this injected value is the shim's registration-
 # gated launch-time identity (step 1), so the ping reaches THIS repo's PM
-# (pm-<reponame>) and never a different repo's PM tab.
-RADIO_ENV_PREFIX+="TASK_FORCE_PM_ROLE=$(printf %q "pm-${REPO_RADIO_NAME}") "
+# (pm-<reponame>) and never a different repo's PM tab. Dispatched by a stream
+# PM (task-pm --stream, #415), it is that PM's role, pm-<reponame>-<stream>;
+# the sidecar records it as PM_ROLE= above for task-recreate-worker.
+RADIO_ENV_PREFIX+="TASK_FORCE_PM_ROLE=$(printf %q "$DISPATCH_PM_ROLE") "
 # Forward a scratch radio home into the tab, which would otherwise start from
 # the zellij server's env and register in the real ~/.task-force (#262).
 RADIO_ENV_PREFIX+="$(aw_radio_home_env_prefix)"

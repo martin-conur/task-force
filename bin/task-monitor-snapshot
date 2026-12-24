@@ -54,6 +54,7 @@ source "$AW_ROOT/lib/portfolio.sh"
 usage() {
   cat <<'EOF'
 Usage: task-monitor-snapshot [--json | --brief] [--all | --portfolio NAME] [--local] [--repo DIR]
+                             [--pm-role ROLE]
 
 Print one JSON document (schema 1) describing a repo's in-flight, next and done
 work and its attention signals. See docs/task-monitor-schema.md.
@@ -72,6 +73,13 @@ work and its attention signals. See docs/task-monitor-schema.md.
                day's history (see below)
   --local      no forge calls: read disk only and merge with the last full run
   --repo DIR   describe the repo containing DIR instead of $PWD
+  --pm-role ROLE
+               one PM's view of the repo (#415): pm-<repo> or a stream's
+               pm-<repo>-<stream> (task-pm --stream). Only the workers it
+               dispatched are in flight, and Next and the handoff note are its
+               own. A stream with an empty queue shows the tracker backlog,
+               which every PM on the repo shares. What a fresh PM start
+               prints with --brief. One repo, so not with --all or --portfolio
 
 Reads ${TASK_FORCE_HOME:-~/.task-force}. Writes only its own cache, under
 ${TASK_FORCE_HOME}/monitor/<repo>/.
@@ -81,6 +89,9 @@ Every value comes from disk, the tracker or the forge; no model writes any.
              directory exists and git worktree list has it), joined to its
              radio session, PR and latest review intent. A sidecar whose
              worktree is gone is listed under orphans (#286)
+  streams    the repo's stream PMs (task-pm --stream, #415), each with its
+             session, its own queue and handoff note. A worker's pm_role
+             says which PM dispatched it
   next       the PM's task-monitor-queue, else the tracker's backlog (gh items
              in none of the three statuses, or local tasks/ files; none on
              jira or notion)
@@ -124,6 +135,7 @@ PORTFOLIO=""
 LOCAL_ONLY=0
 BRIEF=0
 REPO_ARG=""
+PM_ROLE_ARG=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --json)  BRIEF=0; shift ;;
@@ -136,12 +148,18 @@ while [[ $# -gt 0 ]]; do
     --repo)
       [[ $# -ge 2 ]] || { echo "Error: --repo requires a value" >&2; exit 2; }
       REPO_ARG="$2"; shift 2 ;;
+    --pm-role)
+      [[ $# -ge 2 && "$2" == pm-?* ]] || { echo "Error: --pm-role requires a pm-<repo>[-<stream>] role" >&2; exit 2; }
+      PM_ROLE_ARG="$2"; shift 2 ;;
     -h|--help) usage 0 ;;
     *) echo "Error: unknown argument: $1" >&2; usage 2 >&2 ;;
   esac
 done
 
 [[ "$BRIEF" == 1 && "$ALL" == 1 ]] && { echo "Error: --brief describes one repo; it does not take --all" >&2; exit 2; }
+if [[ -n "$PM_ROLE_ARG" ]]; then
+  [[ "$ALL" == 1 || -n "$PORTFOLIO" ]] && { echo "Error: --pm-role is one repo's view; it does not take --all or --portfolio" >&2; exit 2; }
+fi
 if [[ -n "$PORTFOLIO" ]]; then
   [[ "$ALL" == 1 ]] && { echo "Error: --all and --portfolio are exclusive" >&2; exit 2; }
   [[ -n "$REPO_ARG" ]] && { echo "Error: --repo and --portfolio are exclusive" >&2; exit 2; }
@@ -407,6 +425,78 @@ _handoff_json() {
        agent: ($fm.agent // null | if . == "" then null else . end)}'
 }
 
+# _read_queue <queue-file> <out.ndjson>: the queue's items, one object per
+# line, described like any item. Fails when the queue holds none. Run inside
+# _snapshot_repo, whose $root and $prev it reads and whose $issues_new and
+# $refs_seen it adds to, so a queued item is cached like an in-flight one.
+#
+# The queue file's format is owned by bin/task-monitor-queue (#275), which
+# the PM writes it through: one ref per line, an optional note after a tab,
+# an optional title after a second tab, `#` comments ignored.
+#
+# The PM's title (#306) is for trackers the shell cannot read: it replaces the
+# describer's title only when that is no real title — empty, or just the ref
+# or label echoed back, which is all jira, notion and a describer that could
+# not ask ever give. gh and local keep the tracker's own. It is applied after
+# the cache lookup and never cached, so a blank title cached by an earlier
+# run cannot hide one the PM sets later.
+_read_queue() {
+  local queue="$1" out="$2" line rest note title ref described src item any=1
+  # When each ref was first queued (#412), {ref: ISO}: task-monitor-queue keeps
+  # it in queue.since, the ref spelled as the queue spells it.
+  local since_json='{}'
+  : > "$out"
+  [[ -s "$queue" ]] || return 1
+  if [[ -s "$queue.since" ]]; then
+    since_json=$(jq -Rsc 'split("\n") | map(select(. != "") | split("\t") | select(length > 1) | {key: .[0], value: .[1]}) | from_entries' \
+      < "$queue.since" 2>/dev/null) || since_json='{}'
+  fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    case "$line" in ''|'#'*) continue ;; esac
+    ref="${line%%$'\t'*}"
+    rest=""
+    [[ "$line" == *$'\t'* ]] && rest="${line#*$'\t'}"
+    note="${rest%%$'\t'*}"
+    title=""
+    [[ "$rest" == *$'\t'* ]] && title="${rest#*$'\t'}"
+    described=$(_describe "$ref" "" "$root" "$prev")
+    refs_seen+="$ref"$'\n'
+    src="${described%%$'\t'*}"
+    item="${described#*$'\t'}"
+    if [[ "$src" == live ]]; then
+      issues_new=$(jq -c --arg ref "$ref" --argjson item "$item" '.[$ref] = $item' <<<"$issues_new")
+    fi
+    jq -c --arg note "$note" --arg title "$title" --arg qref "$ref" --argjson since "$since_json" '
+      (.title // "") as $t
+      | (if $title != "" and ($t == "" or $t == .ref or $t == .label) then .title = $title else . end)
+      + {note: (if $note == "" then null else $note end), queued_at: ($since[$qref] // null)}' <<<"$item" >> "$out"
+    any=0
+  done < "$queue"
+  return "$any"
+}
+
+# The stream PMs of repo <name> (task-pm --stream, #415), one stream name per
+# line: a pm-<name>-<stream> session registered from this repo (a repo named
+# <name>-<x> registers pm-<name>-<x> too, but with its own REPO_NAME), a
+# stream's queue or note on disk, and a live worker a stream PM dispatched.
+_streams_of() {
+  local name="$1" inflight="$2" f role
+  {
+    for f in "$SESSIONS_DIR/pm-$name-"*.info; do
+      [[ -f "$f" ]] || continue
+      [[ "$(_field "$f" REPO_NAME)" == "$name" && -z "$(_field "$f" ALIAS)" ]] || continue
+      role=$(basename "$f" .info)
+      printf '%s\n' "${role#"pm-$name-"}"
+    done
+    for f in "$MONITOR_HOME/$name/streams"/*; do
+      [[ -d "$f" ]] && basename "$f"
+    done
+    jq -r --arg p "pm-$name-" '.pm_role // empty | select(startswith($p)) | ltrimstr($p)' "$inflight"
+  } | while IFS= read -r role; do
+    aw_pm_stream_valid "$role" && printf '%s\n' "$role"
+  done | sort -u
+}
+
 # ----- one repo -------------------------------------------------------------
 
 # Writes the repo object to stdout. Runs in a subshell per repo, so the tracker
@@ -517,59 +607,19 @@ _snapshot_repo() {
 
     jq -cn --arg slug "$slug" --arg ref "$ref" --arg base "$(_field "$info" BASE_BRANCH)" \
       --arg tab_id "$(_field "$info" TAB_ID)" --arg wt "$wtbase/$slug" \
-      --arg profile "$(_field "$info" PROFILE)" \
+      --arg profile "$(_field "$info" PROFILE)" --arg pm_role "$(_field "$info" PM_ROLE)" \
       --argjson item "$item" --argjson pr "$pr_json" '
       {slug: $slug, ref: (if $ref == "" then null else $ref end), branch: ("task/" + $slug),
+       pm_role: (if $pm_role == "" then null else $pm_role end),
        base: (if $base == "" then null else $base end), worktree: $wt,
        tab_id: (if $tab_id == "" then null else $tab_id end),
        profile: (if $profile == "" then null else $profile end), item: $item, pr: $pr}' \
       >> "$w/inflight.ndjson"
   done
 
-  # --- next: the PM's queue, else the tracker's fallback.
-  #
-  # The queue file's format is owned by bin/task-monitor-queue (#275), which
-  # the PM writes it through: one ref per line, an optional note after a tab,
-  # an optional title after a second tab, `#` comments ignored.
-  #
-  # The PM's title (#306) is for trackers the shell cannot read: it replaces the
-  # describer's title only when that is no real title — empty, or just the ref
-  # or label echoed back, which is all jira, notion and a describer that could
-  # not ask ever give. gh and local keep the tracker's own. It is applied after
-  # the cache lookup and never cached, so a blank title cached by an earlier
-  # run cannot hide one the PM sets later.
-  local queue="$cache/queue" next_source=none line rest note title fallback fb_ok=1
-  # When each ref was first queued (#412), {ref: ISO}: task-monitor-queue keeps
-  # it in queue.since, the ref spelled as the queue spells it.
-  local since_json='{}'
-  if [[ -s "$queue.since" ]]; then
-    since_json=$(jq -Rsc 'split("\n") | map(select(. != "") | split("\t") | select(length > 1) | {key: .[0], value: .[1]}) | from_entries' \
-      < "$queue.since" 2>/dev/null) || since_json='{}'
-  fi
-  : > "$w/next.ndjson"
-  if [[ -s "$queue" ]]; then
-    while IFS= read -r line || [[ -n "$line" ]]; do
-      case "$line" in ''|'#'*) continue ;; esac
-      ref="${line%%$'\t'*}"
-      rest=""
-      [[ "$line" == *$'\t'* ]] && rest="${line#*$'\t'}"
-      note="${rest%%$'\t'*}"
-      title=""
-      [[ "$rest" == *$'\t'* ]] && title="${rest#*$'\t'}"
-      described=$(_describe "$ref" "" "$root" "$prev")
-      refs_seen+="$ref"$'\n'
-      src="${described%%$'\t'*}"
-      item="${described#*$'\t'}"
-      if [[ "$src" == live ]]; then
-        issues_new=$(jq -c --arg ref "$ref" --argjson item "$item" '.[$ref] = $item' <<<"$issues_new")
-      fi
-      jq -c --arg note "$note" --arg title "$title" --arg qref "$ref" --argjson since "$since_json" '
-        (.title // "") as $t
-        | (if $title != "" and ($t == "" or $t == .ref or $t == .label) then .title = $title else . end)
-        + {note: (if $note == "" then null else $note end), queued_at: ($since[$qref] // null)}' <<<"$item" >> "$w/next.ndjson"
-      next_source=queue
-    done < "$queue"
-  fi
+  # --- next: the PM's queue (_read_queue), else the tracker's fallback.
+  local next_source=none fallback fb_ok=1
+  _read_queue "$cache/queue" "$w/next.ndjson" && next_source=queue
   local inflight_count
   inflight_count=$(wc -l < "$w/inflight.ndjson" | tr -d ' ')
   if [[ "$next_source" == none ]]; then
@@ -584,6 +634,21 @@ _snapshot_repo() {
       next_source=tracker
     fi
   fi
+
+  # --- streams (#415): each stream PM's own queue and handoff note. Its
+  # session and its workers are joined in lib/monitor-assemble.jq.
+  local stream sdir ssrc
+  : > "$w/streams.ndjson"
+  while IFS= read -r stream; do
+    [[ -n "$stream" ]] || continue
+    sdir="$cache/streams/$stream"
+    ssrc=none
+    _read_queue "$sdir/queue" "$w/stream-next.ndjson" && ssrc=queue
+    _handoff_json "$sdir/handoff.md" > "$w/stream-handoff.json"
+    jq -cn --arg name "$stream" --arg role "pm-$name-$stream" --arg source "$ssrc" \
+      --slurpfile next "$w/stream-next.ndjson" --slurpfile handoff "$w/stream-handoff.json" \
+      '{name: $name, role: $role, next_source: $source, next: $next, handoff: $handoff[0]}' >> "$w/streams.ndjson"
+  done < <(_streams_of "$name" "$w/inflight.ndjson")
 
   # --- done: merged PRs that deliver an item, newest first. Each is fetched
   # once and cached for good; under --local only cached ones are shown.
@@ -675,6 +740,7 @@ _snapshot_repo() {
     --slurpfile done_items "$w/done.ndjson" \
     --slurpfile delivered "$w/delivered.ndjson" \
     --slurpfile handoff "$w/handoff.json" \
+    --slurpfile streams "$w/streams.ndjson" \
     -L "$AW_ROOT/lib" -f "$AW_ROOT/lib/monitor-assemble.jq"
 }
 
@@ -786,6 +852,32 @@ if [[ -n "$PORTFOLIO" ]]; then
                            counts: .delivery.counts, signals: .delivery.signals}]}' \
       | _atomic_write "$HIST_DIR/$TODAY.json"
   fi
+fi
+
+# --pm-role (#415): one PM's view of the repo. Its own workers only, and its
+# own Next and note when it is a stream's; `pm_view` names it and the repo's
+# other PMs, so the digest can say their work is left out. The tracker backlog
+# is the repo's, never split: a stream whose queue is empty is shown it when
+# this run has it, and the digest says every PM shares it.
+if [[ -n "$PM_ROLE_ARG" ]]; then
+  DOC=$(printf '%s\n' "$DOC" | jq --arg role "$PM_ROLE_ARG" '
+    .repos |= map(
+      ("pm-" + .name) as $default
+      | (if $role == $default then null else
+           ([(.streams // [])[] | select(.role == $role)][0]
+            // {name: ($role | ltrimstr($default + "-")), role: $role,
+                pm: {role: $role, unread: 0}, next: {source: "none", items: []}, handoff: null})
+         end) as $s
+      | .pm_view = {role: $role, stream: ($s.name // null),
+                    others: ([ (if $s != null then {role: $default, in_flight: ([.in_flight[] | select(.pm_role == $default)] | length)} else empty end),
+                               ((.streams // [])[] | select(.role != $role) | {role, in_flight}) ])}
+      | .in_flight |= map(select((.pm_role // $default) == $role))
+      | if $s == null then . else
+          .pm = $s.pm | .handoff = $s.handoff
+          | .next = (if ($s.next.items | length) > 0 then $s.next
+                     elif .next.source == "tracker" then .next
+                     else {source: "none", items: []} end)
+        end)')
 fi
 
 if [[ "$BRIEF" == 1 && -n "$PORTFOLIO" ]]; then

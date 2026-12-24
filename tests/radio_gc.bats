@@ -519,6 +519,19 @@ put_mail_from() {
   assert [ ! -f "$TASK_FORCE_HOME/radio/.dead-letter-report-pm-task-force" ]
 }
 
+@test "with a repo: field, a stream PM's dead mail reports to that stream PM, not the default (#415)" {
+  # Sent by the stream PM to its worker, which had exited.
+  seed_mailbox worker-task-force-slug
+  put_mail_from worker-task-force-slug 20260707-215355-from-pm-s pm-task-force-api /src/task-force
+  # A worker's report to the stream PM, which had exited.
+  seed_mailbox pm-task-force-web
+  put_mail_from pm-task-force-web 20260707-215356-from-worker-y worker-task-force-other /src/task-force
+  "$RADIO" gc >/dev/null
+  assert [ -f "$TASK_FORCE_HOME/radio/.dead-letter-report-pm-task-force-api" ]
+  assert [ -f "$TASK_FORCE_HOME/radio/.dead-letter-report-pm-task-force-web" ]
+  assert [ ! -f "$TASK_FORCE_HOME/radio/.dead-letter-report-pm-task-force" ]
+}
+
 @test "a dead PM's own inbox reports to that PM (#201 review #2)" {
   # The mirror case: a worker's report to a PM that had already exited. `from:`
   # is not a PM, so the dead role itself is the owner.

@@ -47,10 +47,29 @@ pub struct Repo {
     pub pm: Pm,
     pub forge: Forge,
     pub in_flight: Vec<InFlight>,
+    /// The repo's stream PMs (`task-pm --stream`, #415), beside its default
+    /// PM. A worker belongs to the one its `pm_role` names.
+    pub streams: Vec<Stream>,
     pub next: Next,
     pub done: Done,
     pub attention: Attention,
     /// The previous PM's handoff note (#301), or none.
+    pub handoff: Option<Handoff>,
+}
+
+/// A stream PM (#415): `pm-<repo>-<stream>`, a second PM on one repo with
+/// its own session, inbox, queue and handoff note.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Stream {
+    pub name: Option<String>,
+    pub role: Option<String>,
+    pub pm: Pm,
+    /// A heartbeat within the hour.
+    pub live: bool,
+    /// How many in-flight items it dispatched.
+    pub in_flight: u64,
+    pub next: Next,
     pub handoff: Option<Handoff>,
 }
 
@@ -181,6 +200,8 @@ pub struct InFlight {
     pub tab_id: Option<String>,
     /// The agent profile the worker was launched with (#355).
     pub profile: Option<String>,
+    /// The PM that dispatched it (#415): `pm-<repo>`, or a stream's.
+    pub pm_role: Option<String>,
     pub reviewers: Vec<Reviewer>,
 }
 

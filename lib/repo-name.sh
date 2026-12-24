@@ -48,10 +48,12 @@ aw_main_repo_name() {
 # storage it always had. The stream travels to the PM's children as
 # TASK_FORCE_PM_STREAM, next to the TASK_FORCE_ROLE it is part of.
 
-# A stream name is a radio role segment, like a portfolio's: [a-z0-9-], not
-# starting or ending with `-`.
+# A stream name is [a-z0-9] and nothing else: no `-`. With one allowed, repo
+# `api` stream `web-v2` and repo `api-web` stream `v2` would both be
+# pm-api-web-v2, one inbox for two PMs. Without, a role pm-<x>-<s> splits
+# into its repo and stream at its last `-`, and only one repo can claim it.
 aw_pm_stream_valid() {
-  [[ "$1" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]
+  [[ "$1" =~ ^[a-z0-9]+$ ]]
 }
 
 # aw_pm_role <repo-name> [<stream>]: the PM's radio role.
@@ -90,17 +92,21 @@ aw_pm_stream_dir() {
   printf '%s' "$d"
 }
 
-# aw_pm_stream_clash <repo-root> <repo-name> <stream>: why pm-<repo>-<stream>
-# would be another repo's PM address, on stdout, or nothing. A repo named
-# <repo>-<stream> (the second-clone alternative to a stream is exactly that)
-# owns that role, so the two would share one inbox. Evidence, any of: a radio
-# session of that role registered from another repo, the board's cache for a
-# repo of that name, or a git repo of that name beside this one.
+# aw_pm_stream_clash <repo-root> <repo-name> [<stream>]: why this repo's PM
+# role, pm-<repo-name>[-<stream>], would be another repo's PM address, on
+# stdout, or nothing. Both directions:
+#   - a stream: a repo named <repo>-<stream> (the second-clone alternative to a
+#     stream is exactly that) owns pm-<repo>-<stream>. Evidence, any of: a
+#     radio session of that role registered from another repo, the board's
+#     cache for a repo of that name, or a git repo of that name beside this one.
+#   - the default PM of a repo named <p>-<s>: repo <p>'s stream <s> owns
+#     pm-<p>-<s> already when it has a queue or note on disk, or a session of
+#     that role registered from repo <p>.
 aw_pm_stream_clash() {
-  local root="$1" name="$2" stream="$3" other role f rn sib
-  other="$name-$stream"
-  role="pm-$other"
-  f="${TASK_FORCE_HOME:-$HOME/.task-force}/radio/sessions/$role.info"
+  local root="$1" name="$2" stream="${3:-}" role f rn sib tf p s
+  tf="${TASK_FORCE_HOME:-$HOME/.task-force}"
+  role=$(aw_pm_role "$name" "$stream")
+  f="$tf/radio/sessions/$role.info"
   if [[ -f "$f" ]]; then
     rn=$(grep -E '^REPO_NAME=' "$f" 2>/dev/null | head -1 | cut -d= -f2-)
     if [[ -n "$rn" && "$rn" != "$name" ]]; then
@@ -108,15 +114,22 @@ aw_pm_stream_clash() {
       return 0
     fi
   fi
-  if [[ -d "${TASK_FORCE_HOME:-$HOME/.task-force}/monitor/$other" ]]; then
-    printf "repo '%s' is on the board (%s), and its PM is %s" \
-      "$other" "${TASK_FORCE_HOME:-$HOME/.task-force}/monitor/$other" "$role"
+  if [[ -z "$stream" ]]; then
+    [[ "$name" == *-* ]] || return 0
+    p="${name%-*}" s="${name##*-}"
+    if [[ -d "$tf/monitor/$p/streams/$s" ]]; then
+      printf "repo '%s' has a stream '%s' (%s), whose PM is %s" "$p" "$s" "$tf/monitor/$p/streams/$s" "$role"
+    fi
+    return 0
+  fi
+  if [[ -d "$tf/monitor/$name-$stream" ]]; then
+    printf "repo '%s' is on the board (%s), and its PM is %s" "$name-$stream" "$tf/monitor/$name-$stream" "$role"
     return 0
   fi
   for sib in "$(dirname "$root")"/*; do
     [[ -d "$sib/.git" || -f "$sib/.git" ]] || continue
     [[ "$sib" != "$root" ]] || continue
-    if [[ "$(aw_sanitize_repo_name "$(basename "$sib")")" == "$other" ]]; then
+    if [[ "$(aw_sanitize_repo_name "$(basename "$sib")")" == "$name-$stream" ]]; then
       printf "repo %s sits beside this one, and its PM is %s" "$sib" "$role"
       return 0
     fi

@@ -93,7 +93,7 @@ One line per command. Each command's `--help` is its reference, and
 - `task-done [--remove-worktree]` — remove a worktree, its tab and its radio role
 - `task-recreate-worker <slug>` — relaunch a worker whose tab died, worktree intact
 - `task-reviewer <pr> [<spec>]` — one-shot reviewer: one PR comment, a radio verdict, then it removes itself
-- `task-pm` — rename this tab `pm-<reponame>` and launch the PM in it
+- `task-pm [--stream <s>]` — rename this tab `pm-<reponame>` and launch the PM in it
 - `task-config [show|set|add|remove|use|sync]` — which loadout this repo is on, and switching it
 - `task-config profile add|list|show|test|remove` — agent profiles for `--profile`
 - `task-init <loadout> [--set "<setting>=<value>"] [--local-only]` — install or refresh task-force here

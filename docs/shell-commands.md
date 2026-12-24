@@ -827,8 +827,9 @@ by hand, one tab per stream. Each stream PM has:
 
 - **Its own address and inbox.** `task-pm` renames the tab to the stream's
   role and exports it with `TASK_FORCE_PM_STREAM=<name>`; the default PM
-  unsets an inherited one. A name is `[a-z0-9-]`, not starting or ending with
-  `-`.
+  unsets an inherited one. A name is `[a-z0-9]` only, with no `-`: repo
+  `api`'s stream `web-v2` and repo `api-web`'s stream `v2` would both be
+  `pm-api-web-v2`.
 - **One live PM per stream.** #301's guard keys on the stream's role, so the
   default PM and any number of streams are live at once, but a second PM on a
   live stream is refused (`task-pm --stream <name> --force` as there).
@@ -838,6 +839,10 @@ by hand, one tab per stream. Each stream PM has:
   worktree's sidecar. `task-recreate-worker` restores it from there instead of
   recomputing `pm-<reponame>`. A stream is trusted only from the PM's own role:
   dispatched for an `--also` repo, a worker reports to that repo's address.
+  A worker that lost its launch env (a resumed session) still reaches its
+  stream PM: radio's `--to pm` reads the sidecar's `PM_ROLE=` before falling
+  back to the repo's default PM, and its slug-split fallback only ever picks a
+  repo's default PM, never a stream's.
 - **Its own Next and handoff note** (`task-monitor-queue`, above).
 - **Its own start digest.** The register digest shows only its workers, its
   queue and its note, and names the other PMs on the repo with their in-flight
@@ -846,6 +851,10 @@ by hand, one tab per stream. Each stream PM has:
   is its own the same way.
 - **Its own row in task-monitor**, under the repo, with its workers beneath
   it; `t` jumps to its tab, and its unread mail lights `!` on its row only.
+  A stream with nothing left (no live session, queue, note, worker or unread
+  mail) drops off the board and the digests; `task-pm --stream` brings it
+  back. Mail dead-lettered to or from a stream PM is reported to it, not to
+  the default PM.
 - **A place in a portfolio** (#410). The portfolio digest lists each stream
   PM, live or not, with its counts; a director sends a directive to its role by
   name. A stream PM inherits its repo's directors.
@@ -854,7 +863,10 @@ A stream name that would be another repo's PM address is refused, naming the
 clash: `pm-<reponame>-<name>` is also the PM of a repo named
 `<reponame>-<name>`, so `task-pm` checks for a radio session of that role
 registered from another repo, that repo on the board, or a git repo of that
-name beside this one.
+name beside this one. The other direction too: the default PM of a repo named
+`<p>-<s>` is refused while repo `<p>` has a stream `<s>` (its queue or note on
+disk, or its session), and `task-pm --force` overrides that one for a stream
+long gone.
 
 The alternative is a second clone in a folder of its own: its PM is
 `pm-<folder>`, which works today, but costs a full clone and a second install,

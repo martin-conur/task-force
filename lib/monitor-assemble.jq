@@ -141,6 +141,9 @@ def status($pr; $last_review; $has_reviewer):
 # --- streams (#415): the repo's stream PMs, task-pm --stream. Each has its own
 # session, inbox, queue and note; its workers are the in-flight items whose
 # pm_role is its role. The tracker backlog is not split: it stays the repo's.
+# A stream with nothing left (no live session, no queue, no note, no worker,
+# no unread mail) is dropped, so one tried once does not haunt every digest:
+# its files are all gone or empty, and a later `task-pm --stream` brings it back.
 | def inbox_count($role): [$messages[] | select(.box == "inbox" and .mailbox == $role)] | length;
   [ ($streams // [])[]
     | .role as $srole
@@ -153,7 +156,10 @@ def status($pr; $last_review; $has_reviewer):
         live: ($S[$srole].LAST_HEARTBEAT | fresh($now)),
         in_flight: ([$in_flight[] | select(.pm_role == $srole)] | length),
         next: {source: (if ($sitems | length) == 0 then "none" else .next_source end), items: $sitems},
-        handoff } ] as $stream_objs
+        handoff,
+        _queued: (.next | length) }
+    | select(.live or ._queued > 0 or .handoff != null or .in_flight > 0 or .pm.unread > 0)
+    | del(._queued) ] as $stream_objs
 
 # --- attention: exactly three signals (#272), the unread inbox counted per PM
 # since streams (#415). Nothing else lights a repo.

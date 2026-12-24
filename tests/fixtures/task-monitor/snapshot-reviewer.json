@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generated_at": "2026-12-24T13:48:41Z",
+  "generated_at": "2026-11-08T17:34:04Z",
   "mode": "full",
   "repos": [
     {
@@ -13,7 +13,7 @@
       "pm": {
         "role": "pm-widgets",
         "state": "idle",
-        "last_heartbeat": "2026-12-24T13:47:41Z",
+        "last_heartbeat": "2026-11-08T17:33:04Z",
         "busy_stale": false,
         "tab": "pm-widgets",
         "tab_id": "4",
@@ -27,7 +27,7 @@
       },
       "forge": {
         "available": true,
-        "fetched_at": "2026-12-24T13:48:41Z",
+        "fetched_at": "2026-11-08T17:34:04Z",
         "stale": false
       },
       "in_flight": [
@@ -73,7 +73,7 @@
           "session": {
             "role": "worker-widgets-issue-5",
             "state": "idle",
-            "last_heartbeat": "2026-12-24T13:47:41Z",
+            "last_heartbeat": "2026-11-08T17:33:04Z",
             "busy_stale": false,
             "tab": "worker-widgets-issue-5",
             "tab_id": "4",
@@ -92,7 +92,7 @@
               "session": {
                 "role": "reviewer-widgets-pr9",
                 "state": "busy",
-                "last_heartbeat": "2026-12-24T13:47:41Z",
+                "last_heartbeat": "2026-11-08T17:33:04Z",
                 "busy_stale": false,
                 "tab": "reviewer-widgets-pr9",
                 "tab_id": "4",

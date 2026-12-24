@@ -111,7 +111,7 @@ loadouts). Run from inside a task-force-initialized git repo.
                     model pins and the variable its key is read from.
 --stream <name>     Run this PM as stream <name> of the repo (#415):
                     pm-<reponame>-<name>, beside the default pm-<reponame>.
-                    [a-z0-9-]. See "Streams" below.
+                    [a-z0-9] only, no '-'. See "Streams" below.
 
 Streams (#415): two unrelated workstreams in one repo, each with its own PM.
 Each stream PM has its own radio address, inbox, Next queue and handoff note,
@@ -120,8 +120,11 @@ there). Workers and reviewers it dispatches report to it: task-work and
 task-reviewer read the stream from this PM's environment, and
 task-recreate-worker restores it from the worktree's sidecar. Its start
 digest shows only its own in-flight work and queue; the tracker backlog is
-shared by every PM on the repo. A stream name that would be another repo's PM
-address (a repo named <reponame>-<name>) is refused. The alternative is a
+shared by every PM on the repo. A stream name with a '-' is refused: repo
+api's stream web-v2 and repo api-web's stream v2 would share one address. So
+is one that would be another repo's PM address (a repo named
+<reponame>-<name>), and the default PM of a repo named <p>-<s> while repo
+<p> has a stream <s> (--force overrides that one). The alternative is a
 second clone in a folder of its own, which costs a clone and an install and
 shows on task-monitor as a separate repo.
 
@@ -219,19 +222,25 @@ case "$REPO_NAME" in
     exit 1 ;;
 esac
 # A stream (#415) is pm-<reponame>-<stream>. Same fail-fast placement: a bad
-# name, or one that is another repo's PM address, stops here.
-if [[ -n "$STREAM" ]]; then
-  if ! aw_pm_stream_valid "$STREAM"; then
-    echo "Error: stream name '$STREAM' is not a valid radio role segment: use [a-z0-9-]," >&2
-    echo "       not starting or ending with '-'." >&2
-    exit 1
-  fi
-  _clash=$(aw_pm_stream_clash "$REPO_ROOT" "$REPO_NAME" "$STREAM")
-  if [[ -n "$_clash" ]]; then
-    echo "Error: stream '$STREAM' would make this PM pm-${REPO_NAME}-${STREAM}, but $_clash." >&2
-    echo "       Two PMs on one address share one inbox. Pick another stream name." >&2
-    exit 1
-  fi
+# name, or a role that is another repo's PM address, stops here.
+if [[ -n "$STREAM" ]] && ! aw_pm_stream_valid "$STREAM"; then
+  echo "Error: stream name '$STREAM' must be [a-z0-9] only, with no '-': repo api's" >&2
+  echo "       stream web-v2 and repo api-web's stream v2 would both be pm-api-web-v2." >&2
+  exit 1
+fi
+_clash=$(aw_pm_stream_clash "$REPO_ROOT" "$REPO_NAME" "$STREAM")
+if [[ -n "$_clash" && -n "$STREAM" ]]; then
+  echo "Error: stream '$STREAM' would make this PM pm-${REPO_NAME}-${STREAM}, but $_clash." >&2
+  echo "       Two PMs on one address share one inbox. Pick another stream name." >&2
+  exit 1
+fi
+# The other direction: this repo's default PM is another repo's stream PM.
+# --force overrides, for a stream that is long gone but left its files.
+if [[ -n "$_clash" && -z "$FORCE" ]]; then
+  echo "Error: this repo's PM would be pm-${REPO_NAME}, but $_clash." >&2
+  echo "       Two PMs on one address share one inbox. Stop using that stream, or run" >&2
+  echo "       task-pm --force if it is gone for good." >&2
+  exit 1
 fi
 PM_ROLE=$(aw_pm_role "$REPO_NAME" "$STREAM")
 PM_SCOPE="for this repo"

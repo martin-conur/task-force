@@ -325,7 +325,9 @@ A stream PM (#415) is a second, independent PM on one repo:
 when a session of that role was registered from this repo (its `REPO_NAME=` is
 this repo's: a repo named `<name>-<x>` registers `pm-<name>-<x>` too, and is
 not a stream of this one), when it has a queue or handoff note on disk, or when
-a live worker's `pm_role` names it. Sorted by name.
+a live worker's `pm_role` names it. Sorted by name. A stream with nothing
+left, no live session, no queued item, no note, no worker and no unread mail,
+is dropped: one tried once does not stay on the board.
 
 | field | meaning |
 |---|---|

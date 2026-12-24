@@ -99,12 +99,12 @@ register() {
   assert_output "TASK_FORCE_PM_STREAM=<unset>"
 }
 
-@test "task-pm refuses a stream name that is not a role segment (#415)" {
+@test "task-pm refuses a stream name that is not [a-z0-9], a hyphen included (#415)" {
   local bad
-  for bad in Api -api api- a.b; do
+  for bad in Api -api api- a.b web-v2; do
     run "$TASK_PM" --stream "$bad"
     assert_failure
-    assert_output --partial "stream name '$bad' is not a valid radio role segment"
+    assert_output --partial "stream name '$bad' must be [a-z0-9] only, with no '-'"
   done
   run "$TASK_PM" --stream
   assert_failure
@@ -134,6 +134,29 @@ register() {
   assert_output --partial "repo '$NAME-api' is on the board"
   run stub_calls claude
   assert_output ""
+}
+
+# The case the hyphen ban closes: repo api's stream web-v2 and repo api-web's
+# stream v2 would both be pm-api-web-v2. web-v2 is refused above; here the
+# other direction: the default PM of a repo named <repo>-<s> while repo <repo>
+# has a stream <s>.
+@test "a default PM whose role is another repo's stream PM is refused, --force overrides (#415)" {
+  "$QUEUE_CMD" set 7 --stream web >/dev/null
+  CLASH_REPO="$MAIN_REPO-web"
+  git init -q "$CLASH_REPO"
+  cd "$CLASH_REPO"
+  run "$TASK_PM"
+  assert_failure
+  assert_output --partial "this repo's PM would be $PM-web, but repo '$NAME' has a stream 'web'"
+  run stub_calls claude
+  assert_output ""
+  run "$TASK_PM" --force
+  assert_success
+  # And the stream side, once that repo exists beside this one: refused.
+  cd "$MAIN_REPO"
+  run "$TASK_PM" --stream web
+  assert_failure
+  assert_output --partial "sits beside this one, and its PM is $PM-web"
 }
 
 @test "two streams and the default PM are live on one repo at once (#415)" {
@@ -192,6 +215,41 @@ register() {
   TASK_FORCE_ROLE=pm-otherrepo-api TASK_FORCE_PM_STREAM=api run "$TASK_WORK" --no-task fix-login
   assert_success
   assert_stub_called zellij "TASK_FORCE_PM_ROLE=$PM "
+}
+
+# A resumed worker has lost its launch env (TASK_FORCE_PM_ROLE). Its sidecar
+# still names its PM.
+@test "--to pm without the launch env: a stream PM's worker reaches it by its sidecar (#415)" {
+  worker issue-6 "$PM-api"
+  register "$PM" >/dev/null
+  register "$PM-api" >/dev/null
+  "$RADIO" register --role "worker-$NAME-issue-6" --tab issue-6 --repo "$WORKTREE_BASE/issue-6" \
+    --agent claude >/dev/null 2>&1
+  run env TASK_FORCE_ROLE="worker-$NAME-issue-6" "$RADIO" send --to pm --intent review-requested --pr 6 --body x
+  assert_success
+  assert_output --partial "--to pm → $PM-api (via sidecar PM_ROLE=$PM-api)"
+  # The default PM's worker, beside it, still reaches the default PM.
+  worker issue-5
+  "$RADIO" register --role "worker-$NAME-issue-5" --tab issue-5 --repo "$WORKTREE_BASE/issue-5" \
+    --agent claude >/dev/null 2>&1
+  run env TASK_FORCE_ROLE="worker-$NAME-issue-5" "$RADIO" send --to pm --intent review-requested --pr 5 --body x
+  assert_output --partial "--to pm → $PM ("
+}
+
+# The slug split (#165 RC-3) takes the longest registered pm-<name> that
+# prefixes the sender's slug. pm-api-web, stream web of repo api, must never
+# win for worker-api-web-fix, a default-PM worker of repo api.
+@test "--to pm's slug-split fallback never picks a stream PM (#415)" {
+  printf 'ROLE=pm-api\nREPO=/src/api\nREPO_NAME=api\nLAST_HEARTBEAT=%s\n' "$(ago 60)" > "$SESS/pm-api.info"
+  printf 'ROLE=pm-api-web\nREPO=/src/api\nREPO_NAME=api\nLAST_HEARTBEAT=%s\n' "$(ago 60)" > "$SESS/pm-api-web.info"
+  # No session for the sender, no env: only the slug split can answer.
+  run env TASK_FORCE_ROLE=worker-api-web-fix "$RADIO" send --to pm --intent review-requested --pr 1 --body x
+  assert_success
+  assert_output --partial "--to pm → pm-api (via sender-role split (longest) → pm-api)"
+  # A real repo named api-web, beside it, still wins its own workers.
+  printf 'ROLE=pm-api-web\nREPO=/src/api-web\nREPO_NAME=api-web\nLAST_HEARTBEAT=%s\n' "$(ago 60)" > "$SESS/pm-api-web.info"
+  run env TASK_FORCE_ROLE=worker-api-web-fix "$RADIO" send --to pm --intent review-requested --pr 1 --body x
+  assert_output --partial "--to pm → pm-api-web (via sender-role split (longest) → pm-api-web)"
 }
 
 @test "task-recreate-worker restores the stream PM from the sidecar, never recomputing pm-<repo> (#415)" {
@@ -325,6 +383,23 @@ register() {
   assert_equal "$(q '[.attention.signals[] | select(.kind == "stream-unread-inbox") | .text] | join(",")')" "✉ 1 unread (api)"
   # The default PM's own unread count is untouched by the stream's mail.
   assert_equal "$(q '.pm.unread')" 0
+}
+
+@test "a stream with nothing left is dropped from the board and the digests (#415)" {
+  # Tried once: a stale session, an emptied queue, no note, no worker, no mail.
+  printf 'ROLE=%s\nREPO=%s\nREPO_NAME=%s\nSTATE=idle\nLAST_HEARTBEAT=%s\n' \
+    "$PM-old" "$MAIN_REPO" "$NAME" "$(ago 7200)" > "$SESS/$PM-old.info"
+  "$QUEUE_CMD" set 1 --stream old >/dev/null
+  "$QUEUE_CMD" clear --stream old >/dev/null
+  run /bin/bash "$SNAP" --local --json
+  assert_success
+  assert_equal "$(jq -c '.repos[0].streams' <<<"$output")" "[]"
+  run register "$PM"
+  refute_output --partial "Other PMs"
+  # Any one thing left keeps it: a queued item here.
+  "$QUEUE_CMD" set 1 --stream old >/dev/null
+  run /bin/bash "$SNAP" --local --json
+  assert_equal "$(jq -r '[.repos[0].streams[].name] | join(" ")' <<<"$output")" old
 }
 
 @test "--pm-role is one repo's view, and refuses --all and --portfolio (#415)" {

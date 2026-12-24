@@ -297,10 +297,12 @@ expected_pm_role() { printf 'pm-%s' "$(expected_radio_repo_name)"; }
 # tests address, and from a `task-work --auto` worker the radio_auto_submit
 # "omits AUTO_SUBMIT when the env var is unset" tests failed because the var
 # was not, in fact, unset. A PM in a portfolio also exports its directors
-# (#414), which would turn on the `[director]` register line. Every test that
+# (#414), which would turn on the `[director]` register line, and a stream PM
+# its stream (#415), which would file every queue write under it. Every test that
 # needs one of these sets it explicitly per-invocation, after setup.
 reset_radio_env() {
-  unset TASK_FORCE_AUTO_SUBMIT TASK_FORCE_PM_ROLE TASK_FORCE_LOADOUT TASK_FORCE_DIRECTOR_ROLES
+  unset TASK_FORCE_AUTO_SUBMIT TASK_FORCE_PM_ROLE TASK_FORCE_LOADOUT TASK_FORCE_DIRECTOR_ROLES \
+        TASK_FORCE_PM_STREAM
 }
 
 # Creates a tempdir for $TASK_FORCE_HOME (radio mailbox root) and exports it.

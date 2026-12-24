@@ -38,6 +38,13 @@ set -euo pipefail
 # digest. One note per repo: a write replaces it, and nothing else removes it
 # but `handoff clear`.
 #
+# A stream PM (task-pm --stream, #415) has a queue and a note of its own, in
+# ${TASK_FORCE_HOME}/monitor/<repo>/streams/<stream>/, same files, same format.
+# `--stream <name>` picks one; without it, a command run by a stream PM of the
+# repo (TASK_FORCE_ROLE and TASK_FORCE_PM_STREAM, which task-pm exports) is
+# that stream's, so neither the PM prompt nor task-work has to pass it. The
+# default stream keeps the paths above, so nothing migrates.
+#
 # `handoff --portfolio <name>` is the director's note instead (#413): the same
 # format and the same three verbs, kept per portfolio in the director's
 # workspace, ${TASK_FORCE_HOME}/portfolios/<name>/handoff.md, with role
@@ -69,7 +76,7 @@ Usage: task-monitor-queue [show]
        task-monitor-queue rm <ref>... [--quiet]
        task-monitor-queue clear
        task-monitor-queue handoff write|show|clear [--portfolio NAME]
-       (every form also takes --repo DIR)
+       (every form also takes --repo DIR and --stream NAME)
 
 The PM's short-term queue for this repo: the "Next" section of task-monitor.
 
@@ -100,13 +107,18 @@ The PM's short-term queue for this repo: the "Next" section of task-monitor.
                        it splits on the first `=`
   --quiet              print nothing on success
   --repo DIR           the repo containing DIR instead of $PWD
+  --stream NAME        the queue and note of stream NAME's PM (task-pm
+                       --stream, #415) instead of the repo's default PM's.
+                       Run by a stream PM, this is the default: each stream
+                       has its own Next list and its own note
 
 A ref is a tracker ref: an issue number, a URL, a Jira key, a task file.
 `267`, `#267` and .../issues/267 name the same item; a URL's query string
 and fragment are ignored. Put `--` before a ref that starts with `-`.
 
 Writes ${TASK_FORCE_HOME:-~/.task-force}/monitor/<repo>/queue, when each ref
-was first queued to queue.since, and the note to handoff.md beside them.
+was first queued to queue.since, and the note to handoff.md beside them; a
+stream's are in monitor/<repo>/streams/<stream>/.
 
 Each call answers with one line and the PM never reads the queue back.
 task-work drops the ref it dispatches, so nobody removes a dispatched item.
@@ -132,6 +144,8 @@ TITLE_ARGS=()
 QUIET=0
 REPO_ARG=""
 PORTFOLIO=""
+STREAM=""
+STREAM_SET=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --note)
@@ -149,6 +163,10 @@ while [[ $# -gt 0 ]]; do
     --portfolio)
       [[ $# -ge 2 && -n "$2" ]] || { echo "Error: --portfolio requires a name" >&2; exit 2; }
       PORTFOLIO="$2"; shift 2 ;;
+    --stream)
+      [[ $# -ge 2 && -n "$2" ]] || { echo "Error: --stream requires a name" >&2; exit 2; }
+      aw_pm_stream_valid "$2" || { echo "Error: '$2' is not a stream name ([a-z0-9-])" >&2; exit 2; }
+      STREAM="$2"; STREAM_SET=1; shift 2 ;;
     -h|--help) usage 0 ;;
     --) shift; ARGS+=("$@"); break ;;
     -*) echo "Error: unknown option: $1" >&2; usage 2 >&2 ;;
@@ -179,6 +197,7 @@ fi
 if [[ -n "$PORTFOLIO" ]]; then
   [[ "$CMD" == handoff ]] || { echo "Error: --portfolio goes with handoff" >&2; exit 2; }
   [[ -z "$REPO_ARG" ]] || { echo "Error: --repo and --portfolio are exclusive" >&2; exit 2; }
+  [[ "$STREAM_SET" == 0 ]] || { echo "Error: --stream and --portfolio are exclusive" >&2; exit 2; }
   aw_portfolio_valid_name "$PORTFOLIO" || { echo "Error: '$PORTFOLIO' is not a portfolio name" >&2; exit 2; }
   [[ -f "$(aw_portfolio_file "$PORTFOLIO")" ]] \
     || { echo "Error: no portfolio '$PORTFOLIO' (task-portfolio list)" >&2; exit 1; }
@@ -190,10 +209,13 @@ else
   ROOT=$(aw_main_repo_root "${REPO_ARG:-$PWD}") \
     || { echo "Error: not in a git repo: ${REPO_ARG:-$PWD}" >&2; exit 1; }
   REPO_NAME=$(aw_main_repo_name "$ROOT")
-  QUEUE="${TASK_FORCE_HOME:-$HOME/.task-force}/monitor/$REPO_NAME/queue"
+  # The stream (#415): --stream, else the stream PM this runs under.
+  [[ "$STREAM_SET" == 1 ]] || STREAM=$(aw_pm_stream_of_env "$REPO_NAME")
+  QUEUE="$(aw_pm_stream_dir "$REPO_NAME" "$STREAM")/queue"
   HANDOFF="$(dirname "$QUEUE")/handoff.md"
-  HANDOFF_ROLE="pm-$REPO_NAME"
+  HANDOFF_ROLE=$(aw_pm_role "$REPO_NAME" "$STREAM")
   HANDOFF_NEXT="PM"
+  [[ -n "$STREAM" ]] && HANDOFF_NEXT="stream '$STREAM' PM"
 fi
 
 # ----- the handoff note -----------------------------------------------------
@@ -272,6 +294,10 @@ _check_ref() {
 _clean_note() {
   printf '%s' "$1" | tr '\t\n\r' '   '
 }
+
+# What a line names the queue by: a stream's says whose it is.
+QUEUE_LABEL=queue
+[[ -n "${STREAM:-}" ]] && QUEUE_LABEL="queue (stream $STREAM)"
 
 # The current queue, as parallel arrays.
 REFS=()
@@ -380,9 +406,9 @@ _write() {
 _summary() {
   [[ "$QUIET" == 1 ]] && return 0
   if [[ ${#REFS[@]} -eq 0 ]]; then
-    echo "queue: (empty)"
+    echo "${QUEUE_LABEL}: (empty)"
   else
-    echo "queue: ${REFS[*]}"
+    echo "${QUEUE_LABEL}: ${REFS[*]}"
   fi
 }
 
@@ -412,7 +438,7 @@ _apply_notes() {
 case "$CMD" in
   show)
     if [[ ${#REFS[@]} -eq 0 ]]; then
-      [[ "$QUIET" == 1 ]] || echo "queue: (empty)"
+      [[ "$QUIET" == 1 ]] || echo "${QUEUE_LABEL}: (empty)"
       exit 0
     fi
     for ((i = 0; i < ${#REFS[@]}; i++)); do

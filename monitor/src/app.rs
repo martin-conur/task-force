@@ -7,7 +7,7 @@ use std::time::Instant;
 use chrono::{DateTime, Utc};
 
 use crate::refresh::Mode;
-use crate::snapshot::{Director, InFlight, Repo, Snapshot};
+use crate::snapshot::{Director, InFlight, Pm, Repo, Snapshot, Stream};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
@@ -96,6 +96,8 @@ pub enum OvRow {
     Director(usize),
     Repo(usize),
     Pm(usize),
+    /// A stream PM (#415): repo, index into its `streams`.
+    Stream(usize, usize),
     Worker(usize, usize),
     Reviewer(usize, usize, usize),
 }
@@ -105,11 +107,27 @@ impl OvRow {
     pub fn repo(self) -> Option<usize> {
         match self {
             OvRow::Director(_) => None,
-            OvRow::Repo(r) | OvRow::Pm(r) | OvRow::Worker(r, _) | OvRow::Reviewer(r, _, _) => {
-                Some(r)
-            }
+            OvRow::Repo(r)
+            | OvRow::Pm(r)
+            | OvRow::Stream(r, _)
+            | OvRow::Worker(r, _)
+            | OvRow::Reviewer(r, _, _) => Some(r),
         }
     }
+}
+
+/// The stream PM an in-flight item reports to (#415), by its `pm_role`; none
+/// for the repo's default PM, and for a role no stream of the repo has.
+pub fn stream_of(repo: &Repo, item: &InFlight) -> Option<usize> {
+    let role = item.pm_role.as_deref()?;
+    repo.streams
+        .iter()
+        .position(|s| s.role.as_deref() == Some(role))
+}
+
+/// A stream PM needs you when its own inbox has unread mail.
+pub fn stream_needs_you(stream: &Stream) -> bool {
+    stream.pm.unread > 0
 }
 
 /// A director needs you when it waits on you, as its `STATE=` says, and is
@@ -156,15 +174,27 @@ pub fn overview_rows(directors: &[Director], repos: &[Repo], needs_you: bool) ->
         .collect();
     for (r, repo) in repos.iter().enumerate() {
         let mut agents = Vec::new();
-        if !needs_you || pm_needs_you(repo) {
-            agents.push(OvRow::Pm(r));
-        }
-        for (i, item) in repo.in_flight.iter().enumerate() {
-            if !needs_you || worker_needs_you(repo, item) {
-                agents.push(OvRow::Worker(r, i));
+        // Each PM, the default then the streams (#415), with the workers it
+        // dispatched beneath it.
+        let pms = std::iter::once(None).chain((0..repo.streams.len()).map(Some));
+        for pm in pms {
+            match pm {
+                None if !needs_you || pm_needs_you(repo) => agents.push(OvRow::Pm(r)),
+                Some(s) if !needs_you || stream_needs_you(&repo.streams[s]) => {
+                    agents.push(OvRow::Stream(r, s))
+                }
+                _ => {}
             }
-            if !needs_you {
-                agents.extend((0..item.reviewers.len()).map(|k| OvRow::Reviewer(r, i, k)));
+            for (i, item) in repo.in_flight.iter().enumerate() {
+                if stream_of(repo, item) != pm {
+                    continue;
+                }
+                if !needs_you || worker_needs_you(repo, item) {
+                    agents.push(OvRow::Worker(r, i));
+                }
+                if !needs_you {
+                    agents.extend((0..item.reviewers.len()).map(|k| OvRow::Reviewer(r, i, k)));
+                }
             }
         }
         if needs_you && agents.is_empty() {
@@ -338,7 +368,11 @@ impl App {
                     or_index(self.directors()[d].session.role.as_deref(), d)
                 )
             }
-            OvRow::Repo(r) | OvRow::Pm(r) | OvRow::Worker(r, _) | OvRow::Reviewer(r, _, _) => r,
+            OvRow::Repo(r)
+            | OvRow::Pm(r)
+            | OvRow::Stream(r, _)
+            | OvRow::Worker(r, _)
+            | OvRow::Reviewer(r, _, _) => r,
         };
         let repo = &self.repos()[r];
         let name = or_index(repo.name.as_deref(), r);
@@ -347,6 +381,9 @@ impl App {
             OvRow::Director(_) => unreachable!("returned above"),
             OvRow::Repo(_) => format!("r:{name}"),
             OvRow::Pm(_) => format!("p:{name}"),
+            OvRow::Stream(_, s) => {
+                format!("s:{name}:{}", or_index(repo.streams[s].name.as_deref(), s))
+            }
             OvRow::Worker(_, i) => format!("w:{name}:{}", slug(i)),
             OvRow::Reviewer(_, i, k) => format!(
                 "v:{name}:{}:{}",
@@ -533,6 +570,9 @@ impl App {
                 return Some(match row {
                     OvRow::Director(_) => unreachable!("returned above"),
                     OvRow::Repo(_) | OvRow::Pm(_) => pm_tab(repo).unwrap_or_else(no_pm),
+                    OvRow::Stream(_, s) => {
+                        pm_session_tab(&repo.streams[s].pm).unwrap_or_else(no_pm)
+                    }
                     OvRow::Worker(_, i) => worker_tab(&repo.in_flight[i]),
                     OvRow::Reviewer(_, i, k) => {
                         let item = &repo.in_flight[i];
@@ -707,11 +747,17 @@ fn no_pm() -> Action {
 }
 
 fn pm_tab(repo: &Repo) -> Option<Action> {
-    let role = repo.pm.role.clone()?;
+    pm_session_tab(&repo.pm)
+}
+
+/// `t` on a PM, the default or a stream's (#415): its tab, named after its
+/// role.
+fn pm_session_tab(pm: &Pm) -> Option<Action> {
+    let role = pm.role.clone()?;
     Some(Action::GotoTab {
-        tab_id: repo.pm.tab_id.clone(),
+        tab_id: pm.tab_id.clone(),
         name: role,
-        session: repo.pm.zellij_session.clone(),
+        session: pm.zellij_session.clone(),
         worker: false,
     })
 }
@@ -936,6 +982,53 @@ pub(crate) mod tests {
                 tab_id: Some("2".into()),
                 name: "pm-recommender-systems".into(),
                 session: Some("rec".into()),
+                worker: false,
+            })
+        );
+    }
+
+    /// One repo, its default PM and two stream PMs (#415), a worker each:
+    /// `w0` the default's, `w1` stream b's, `w2` stream a's.
+    pub(crate) const STREAMS: &str = r#"{"schema":1,"repos":[{"name":"api",
+        "pm":{"role":"pm-api","state":"idle","tab_id":"1"},
+        "streams":[
+          {"name":"a","role":"pm-api-a","live":true,"in_flight":1,
+           "pm":{"role":"pm-api-a","state":"idle","tab_id":"7","zellij_session":"zs","unread":0}},
+          {"name":"b","role":"pm-api-b","live":true,"in_flight":1,
+           "pm":{"role":"pm-api-b","state":"busy","tab_id":"8","unread":2}}],
+        "in_flight":[
+          {"slug":"w0","pm_role":"pm-api"},
+          {"slug":"w1","pm_role":"pm-api-b"},
+          {"slug":"w2","pm_role":"pm-api-a"}]}]}"#;
+
+    #[test]
+    fn each_stream_pm_is_a_row_with_its_workers_beneath_it() {
+        let mut app = app_with(STREAMS, false);
+        use OvRow::*;
+        assert_eq!(
+            app.overview_rows(),
+            vec![
+                Repo(0),
+                Pm(0),
+                Worker(0, 0),
+                Stream(0, 0),
+                Worker(0, 2),
+                Stream(0, 1),
+                Worker(0, 1),
+            ]
+        );
+        // Only stream b's unread mail needs you; its worker does not.
+        app.key(Key::Char('!'), now());
+        assert_eq!(app.overview_rows(), vec![Repo(0), Stream(0, 1)]);
+        app.key(Key::Char('!'), now());
+        // t on a stream row is that stream PM's tab.
+        go_to(&mut app, Stream(0, 0));
+        assert_eq!(
+            app.key(Key::Char('t'), now()),
+            Some(Action::GotoTab {
+                tab_id: Some("7".into()),
+                name: "pm-api-a".into(),
+                session: Some("zs".into()),
                 worker: false,
             })
         );

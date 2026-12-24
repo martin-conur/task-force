@@ -337,6 +337,9 @@ WORKTREE_BASE="${REPO_ROOT}/../${REPO_NAME}-worktrees"
 # basename(REPO_ROOT) is the worktree slug. Derive the main repo name for the
 # reviewer role and the injected PM address.
 REPO_RADIO_NAME=$(aw_main_repo_name "$REPO_ROOT")
+# The PM the verdict goes to (#415): the stream PM that dispatched this
+# reviewer (task-pm --stream), else the repo's default pm-<reponame>.
+DISPATCH_PM_ROLE=$(aw_dispatching_pm_role "$REPO_RADIO_NAME")
 
 # ---------------- PR validation + metadata ----------------
 # Validate PR exists. gh's built-in --jq flag avoids depending on a system
@@ -443,6 +446,7 @@ BASE_BRANCH="${PR_BASE_REF:-main}"
   printf 'PR_NUMBER=%s\n' "$PR_NUMBER"
   printf 'ISSUE_NUMBER=%s\n' "$ISSUE_NUMBER"
   [[ -z "${AW_PROFILE_NAME:-}" ]] || printf 'PROFILE=%s\n' "$AW_PROFILE_NAME"
+  [[ "$DISPATCH_PM_ROLE" == "pm-$REPO_RADIO_NAME" ]] || printf 'PM_ROLE=%s\n' "$DISPATCH_PM_ROLE"
 } > "$INFO_FILE"
 
 # The role's prompt file and a radio register hook, after the sync and before
@@ -536,8 +540,9 @@ else
 fi
 # Repo-scoped PM address (#165): the reviewer radios its verdict with `--to pm`,
 # resolved by radio's shim; this injected value is the shim's registration-gated
-# launch-time identity so the verdict reaches THIS repo's PM (pm-<reponame>).
-RADIO_ENV_PREFIX+="TASK_FORCE_PM_ROLE=$(printf %q "pm-${REPO_RADIO_NAME}") "
+# launch-time identity so the verdict reaches THIS repo's PM (pm-<reponame>),
+# or the stream PM that dispatched it (#415).
+RADIO_ENV_PREFIX+="TASK_FORCE_PM_ROLE=$(printf %q "$DISPATCH_PM_ROLE") "
 # Forward a scratch radio home into the tab, which would otherwise start from
 # the zellij server's env and register in the real ~/.task-force (#262).
 RADIO_ENV_PREFIX+="$(aw_radio_home_env_prefix)"

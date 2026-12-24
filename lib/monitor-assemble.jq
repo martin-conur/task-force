@@ -110,6 +110,9 @@ def status($pr; $last_review; $has_reviewer):
     | ([$msgs[] | select($prn != null and .pr == $prn) | select(.intent | among(review_intents))] | last) as $last_review
     | ([$msgs[] | select(.from == $wrole or .to == $wrole or ($prn != null and .pr == $prn))] | last) as $last
     | { slug, ref, branch, base, worktree,
+        # The PM that dispatched it (#415): the sidecar's PM_ROLE=, which only
+        # a stream PM's worker has; else the repo's default PM.
+        pm_role: (.pm_role // $pm_role),
         label: .item.label, number: .item.number, url: .item.url,
         title: (if ($pr.title // null) != null then ($pr.title | strip_label($item_label)) else .item.title end),
         description: (($pr.summary // null) // .item.description),
@@ -127,13 +130,33 @@ def status($pr; $last_review; $has_reviewer):
 | ([$in_flight[] | .ref, .item.ref | select(. != null)]) as $if_refs
 | ([$in_flight[] | .number | select(. != null)]) as $if_numbers
 | ([$in_flight[] | .url | select(. != null)]) as $if_urls
-| [ $next[]
-    | select((.ref | among($if_refs)) | not)
+# A Next item already in flight, by any PM of the repo, is not next.
+| def not_in_flight:
+    select((.ref | among($if_refs)) | not)
     | select(.number == null or ((.number | among($if_numbers)) | not))
-    | select(.url == null or ((.url | among($if_urls)) | not)) ]
+    | select(.url == null or ((.url | among($if_urls)) | not));
+  [ $next[] | not_in_flight ]
   | (if $next_source == "queue" then . else .[:$next_limit] end) as $next_items
 
-# --- attention: exactly three signals (#272). Nothing else lights a repo.
+# --- streams (#415): the repo's stream PMs, task-pm --stream. Each has its own
+# session, inbox, queue and note; its workers are the in-flight items whose
+# pm_role is its role. The tracker backlog is not split: it stays the repo's.
+| def inbox_count($role): [$messages[] | select(.box == "inbox" and .mailbox == $role)] | length;
+  [ ($streams // [])[]
+    | .role as $srole
+    | ([.next[] | not_in_flight]) as $sitems
+    | { name, role,
+        pm: ((session_obj($S; $srole) // {role: $srole, state: null, last_heartbeat: null, busy_stale: false,
+                                          tab: null, tab_id: null, zellij_session: null, agent: null,
+                                          profile: null, auto_submit: false, auto_submit_until: null})
+             + {alias_of: null, unread: inbox_count($srole)}),
+        live: ($S[$srole].LAST_HEARTBEAT | fresh($now)),
+        in_flight: ([$in_flight[] | select(.pm_role == $srole)] | length),
+        next: {source: (if ($sitems | length) == 0 then "none" else .next_source end), items: $sitems},
+        handoff } ] as $stream_objs
+
+# --- attention: exactly three signals (#272), the unread inbox counted per PM
+# since streams (#415). Nothing else lights a repo.
 | ($S[$pm_role].ALIAS | nonempty) as $alias_of
 # An alias owns no inbox: radio's alias hop delivers its mail into the
 # primary's, and `register-alias` folds in anything that queued before. So the
@@ -161,7 +184,12 @@ def status($pr; $last_review; $has_reviewer):
   + (if ($awaiting | length) > 0 then
        [{kind: "worker-awaiting", workers: $awaiting,
          text: "❓ \($awaiting | map(.slug) | join(", ")) \(if ($awaiting | length) > 1 then "are" else "is" end) asking"}]
-     else [] end) ) as $signals
+     else [] end)
+  # A stream PM's unread mail (#415), one signal per stream: its own kind, so
+  # the default PM's row never lights for another PM's inbox.
+  + [ $stream_objs[] | select(.pm.unread > 0)
+      | {kind: "stream-unread-inbox", role, stream: .name, count: .pm.unread,
+         text: "✉ \(.pm.unread) unread (\(.name))"} ] ) as $signals
 
 # --- delivery (#412): only with --portfolio, when $delivery holds the
 # thresholds. "Behind" is activity only: every signal is a stall read from data
@@ -274,6 +302,8 @@ def status($pr; $last_review; $has_reviewer):
             fetched_at: ($fetched_at | nonempty),
             stale: (($fetched_at | nonempty) != null and $forge_ok != 1)},
     in_flight: $in_flight,
+    # The repo's stream PMs (#415), each with its own Next and note.
+    streams: $stream_objs,
     # Sidecars whose worktree is gone (#286): never in flight, listed so a
     # cleanup can act on them.
     orphans: $orphans,

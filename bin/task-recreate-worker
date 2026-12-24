@@ -645,8 +645,15 @@ count_md() {
 INBOX_N=$(count_md "$INBOX_DIR")
 DEAD_N=$(count_md "$DEAD_LETTER_DIR")
 
+# The PM it reported to (#415): the sidecar's PM_ROLE=, which task-work
+# writes for a worker a stream PM dispatched, never recomputed from the repo.
+# The sidecar rewrite below keeps the line. Absent, the repo's default PM.
+PM_ROLE=$(_info_field PM_ROLE "$INFO_FILE")
+[[ -n "$PM_ROLE" ]] || PM_ROLE="pm-${REPO_RADIO_NAME}"
+
 echo "Recovering worker '$SLUG'"
 echo "  role:      $ROLE"
+echo "  reports:   $PM_ROLE"
 echo "  worktree:  $WORKTREE_DIR"
 echo "  branch:    $BRANCH (base: $BASE_BRANCH)"
 echo "  task:      ${TASK_REF:-none recorded ($INFO_KEY is empty or absent in $(basename "$INFO_FILE"))}"
@@ -694,7 +701,7 @@ aw_install_ci_guard_hook "$MAIN_WORKTREE"
 # task-work injects, so its SessionStart register makes the role wakeable again
 # and `radio send --to pm` reports as itself instead of `from: unknown`.
 RADIO_ENV_PREFIX="TASK_FORCE_ROLE=$(printf %q "$ROLE") ZELLIJ_TAB=$(printf %q "$SLUG") "
-RADIO_ENV_PREFIX+="TASK_FORCE_PM_ROLE=$(printf %q "pm-${REPO_RADIO_NAME}") "
+RADIO_ENV_PREFIX+="TASK_FORCE_PM_ROLE=$(printf %q "$PM_ROLE") "
 # Forward a scratch radio home into the tab, which would otherwise start from
 # the zellij server's env and register in the real ~/.task-force (#262).
 RADIO_ENV_PREFIX+="$(aw_radio_home_env_prefix)"

@@ -39,3 +39,87 @@ aw_main_repo_name() {
   root=$(aw_main_repo_root "$dir") || root="$dir"
   aw_sanitize_repo_name "$(basename "$root")"
 }
+
+# ----- PM streams (#415) -----------------------------------------------------
+#
+# `task-pm --stream <name>` runs a second, independent PM on one repo:
+# pm-<reponame>-<stream>, beside the default pm-<reponame>. Each stream has its
+# own radio address, queue and handoff note; the default stream keeps the
+# storage it always had. The stream travels to the PM's children as
+# TASK_FORCE_PM_STREAM, next to the TASK_FORCE_ROLE it is part of.
+
+# A stream name is a radio role segment, like a portfolio's: [a-z0-9-], not
+# starting or ending with `-`.
+aw_pm_stream_valid() {
+  [[ "$1" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]
+}
+
+# aw_pm_role <repo-name> [<stream>]: the PM's radio role.
+aw_pm_role() {
+  if [[ -n "${2:-}" ]]; then
+    printf 'pm-%s-%s' "$1" "$2"
+  else
+    printf 'pm-%s' "$1"
+  fi
+}
+
+# aw_pm_stream_of_env <repo-name>: the stream of the PM this process runs
+# under, when that PM is <repo-name>'s: TASK_FORCE_PM_STREAM, trusted only when
+# TASK_FORCE_ROLE is that stream's role. Empty for the default stream, for an
+# --also repo (whose address is an alias of the PM's own), and outside a PM.
+aw_pm_stream_of_env() {
+  local s="${TASK_FORCE_PM_STREAM:-}"
+  [[ -n "$s" ]] || return 0
+  [[ "${TASK_FORCE_ROLE:-}" == "pm-$1-$s" ]] || return 0
+  printf '%s' "$s"
+}
+
+# aw_dispatching_pm_role <repo-name>: the PM a worker or reviewer launched
+# from here reports to. A stream PM dispatching in its own repo gets its own
+# role; everything else gets the repo's default PM, as before streams.
+aw_dispatching_pm_role() {
+  aw_pm_role "$1" "$(aw_pm_stream_of_env "$1")"
+}
+
+# aw_pm_stream_dir <repo-name> [<stream>]: where the PM's queue and handoff
+# note live. The default stream keeps ${TASK_FORCE_HOME}/monitor/<repo>, so
+# nothing migrates; a stream is a directory below it.
+aw_pm_stream_dir() {
+  local d="${TASK_FORCE_HOME:-$HOME/.task-force}/monitor/$1"
+  [[ -n "${2:-}" ]] && d="$d/streams/$2"
+  printf '%s' "$d"
+}
+
+# aw_pm_stream_clash <repo-root> <repo-name> <stream>: why pm-<repo>-<stream>
+# would be another repo's PM address, on stdout, or nothing. A repo named
+# <repo>-<stream> (the second-clone alternative to a stream is exactly that)
+# owns that role, so the two would share one inbox. Evidence, any of: a radio
+# session of that role registered from another repo, the board's cache for a
+# repo of that name, or a git repo of that name beside this one.
+aw_pm_stream_clash() {
+  local root="$1" name="$2" stream="$3" other role f rn sib
+  other="$name-$stream"
+  role="pm-$other"
+  f="${TASK_FORCE_HOME:-$HOME/.task-force}/radio/sessions/$role.info"
+  if [[ -f "$f" ]]; then
+    rn=$(grep -E '^REPO_NAME=' "$f" 2>/dev/null | head -1 | cut -d= -f2-)
+    if [[ -n "$rn" && "$rn" != "$name" ]]; then
+      printf "%s is already the PM of repo '%s' (radio session %s)" "$role" "$rn" "$f"
+      return 0
+    fi
+  fi
+  if [[ -d "${TASK_FORCE_HOME:-$HOME/.task-force}/monitor/$other" ]]; then
+    printf "repo '%s' is on the board (%s), and its PM is %s" \
+      "$other" "${TASK_FORCE_HOME:-$HOME/.task-force}/monitor/$other" "$role"
+    return 0
+  fi
+  for sib in "$(dirname "$root")"/*; do
+    [[ -d "$sib/.git" || -f "$sib/.git" ]] || continue
+    [[ "$sib" != "$root" ]] || continue
+    if [[ "$(aw_sanitize_repo_name "$(basename "$sib")")" == "$other" ]]; then
+      printf "repo %s sits beside this one, and its PM is %s" "$sib" "$role"
+      return 0
+    fi
+  done
+  return 0
+}

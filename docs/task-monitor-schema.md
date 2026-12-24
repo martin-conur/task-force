@@ -69,6 +69,7 @@ Revisions within version 1:
 | `pm` | object | the PM session (see below) |
 | `forge` | object | `available`: the forge has answered for this repo at least once. A repo with no GitHub remote never has, so it reports `false` rather than a permanent `stale`; its PR-derived fields are simply empty. `fetched_at`: the last time the forge answered, or null. `stale`: the forge is available, but this run did not hear from it (always so under `--local`), so PR state shows the last result |
 | `in_flight` | array | one entry per live worktree's sidecar |
+| `streams` | array | the repo's stream PMs, `task-pm --stream` (see [`streams`](#streams)); empty when it has none |
 | `orphans` | array | sidecars whose worktree is gone (see below) |
 | `next` | object | `source` (`queue` \| `tracker` \| `none`) and `items` |
 | `done` | object | `window_hours` (24), `min_items` (10) and `items` |
@@ -161,6 +162,7 @@ The item fields above, plus:
 | field | meaning |
 |---|---|
 | `slug`, `branch`, `base`, `worktree`, `tab_id` | from the sidecar; `branch` is `task/<slug>` |
+| `pm_role` | the PM that dispatched it (#415): the sidecar's `PM_ROLE=`, which task-work writes for a stream PM's worker, else the repo's default `pm-<name>` |
 | `profile` | the agent profile the worker was launched with (`task-work --profile`, #355): the sidecar's `PROFILE=`, else its session's, else null. Only the name: a profile's values are never recorded |
 | `item` | the tracker's own item object, before any PR overrides `title` / `description` |
 | `pr` | `{number, url, title, state, is_draft, head, summary, merged_at, merge_sha}`, found by the `task/<slug>` head branch on every tracker, else null. If no PR has that head, the PR the worker named in its own radio messages is used |
@@ -234,16 +236,19 @@ Merged PRs never change, so each is fetched once and cached for good, under
 
 ### `attention`
 
-Exactly three signals. Nothing else lights a repo.
+Exactly three signals, the unread inbox counted per PM: a stream PM's (#415)
+is its own `stream-unread-inbox`. Nothing else lights a repo.
 
 | `kind` | fires when | extra fields |
 |---|---|---|
 | `unread-inbox` | the PM's inbox is not empty. `--also` alias inboxes count toward the primary | `count` |
 | `review-waiting-merge` | the latest decision about a PR is a `review-complete-clean` or `review-complete-with-findings`, with no later `changes-requested` or `approved-and-merged`, and the forge lists the PR as open | `prs` |
 | `worker-awaiting` | a worker session of the repo is in `awaiting`, the state behind the tab's `❓`, with a heartbeat younger than an hour (`radio orphans`' threshold: a crashed tab leaves `awaiting` behind forever) | `workers: [{role, slug, last_heartbeat}]` |
+| `stream-unread-inbox` | a stream PM's inbox is not empty (#415), one signal per stream. Its own kind, so the default PM's `unread-inbox` never counts another PM's mail | `role`, `stream`, `count` |
 
 Each signal has a `text` in words, such as `✉ 2 unread`, `1 review waiting
-merge` or `❓ issue-5 is asking`. `active` is true when there is any signal.
+merge`, `❓ issue-5 is asking` or `✉ 1 unread (api)`. `active` is true when
+there is any signal.
 
 A PR counts as open only when the forge says so. A repo with no full run yet
 therefore shows no `review-waiting-merge`, rather than lighting up for every
@@ -313,6 +318,35 @@ A repo's `delivery.trend` is matched by `root` in the oldest day file dated
 within the last 7 days, before today. `--local` reads the history but never
 writes it. Nothing prunes old days.
 
+### `streams`
+
+A stream PM (#415) is a second, independent PM on one repo:
+`task-pm --stream <name>` registers `pm-<name>-<stream>`. A stream is listed
+when a session of that role was registered from this repo (its `REPO_NAME=` is
+this repo's: a repo named `<name>-<x>` registers `pm-<name>-<x>` too, and is
+not a stream of this one), when it has a queue or handoff note on disk, or when
+a live worker's `pm_role` names it. Sorted by name.
+
+| field | meaning |
+|---|---|
+| `name`, `role` | the stream's name and its PM's role, `pm-<name>-<stream>` |
+| `pm` | its session, shaped as [`pm`](#pm), `alias_of` always null; `unread` is its own inbox |
+| `live` | its heartbeat is younger than an hour |
+| `in_flight` | how many `in_flight[]` items have its role as `pm_role` |
+| `next` | as the repo's [`next`](#next), from the stream's own queue, `${TASK_FORCE_HOME}/monitor/<name>/streams/<stream>/queue`. Never the tracker backlog: that is the repo's, shared by every PM on it, so a stream with an empty queue has `source: none` |
+| `handoff` | as the repo's [`handoff`](#handoff), from `monitor/<name>/streams/<stream>/handoff.md` |
+
+The repo's own `pm`, `next` and `handoff` stay the default PM's, at the paths
+they always had.
+
+`--pm-role <role>` reshapes the one repo into that PM's view: `in_flight` keeps
+only the items whose `pm_role` is `<role>`, and for a stream `pm`, `next` and
+`handoff` become the stream's (`next` falls back to the repo's tracker backlog
+when the stream's queue is empty and this run has one). It adds `pm_view`:
+`{role, stream, others}`, `stream` null for the default PM and `others` the
+repo's other PMs as `[{role, in_flight}]`. `attention` and `done` stay the
+repo's.
+
 ### `handoff`
 
 The note a PM leaves for the next one (#301), written with
@@ -326,15 +360,18 @@ has it too.
 |---|---|
 | `text` | the note, without its frontmatter or surrounding blank lines |
 | `written_at` | ISO-8601 UTC, when it was written, or null |
-| `role` | the PM role that wrote it, `pm-<name>` |
+| `role` | the PM role that wrote it, `pm-<name>`, or a stream's `pm-<name>-<stream>` |
 | `agent` | that PM's agent (`claude` / `kiro`) as its radio session recorded it, or null |
 
 ## The board digest
 
 `--brief` prints the first repo as plain text, for a fresh PM start to put in
 the model's context (#301): `radio register` runs
-`task-monitor-snapshot --local --brief` for a `pm-*` role on a fresh register
-only. In order: a header saying how old the PR state is, the attention signals'
+`task-monitor-snapshot --local --brief --pm-role <role>` for a `pm-*` role on a
+fresh register only. On a repo with stream PMs (#415) the digest is that PM's:
+its header names the stream, a line lists the other PMs and their in-flight
+counts, whose work is left out, and Next says when it is the tracker backlog
+every PM shares. On a repo without, it is the whole repo, as before. In order: a header saying how old the PR state is, the attention signals'
 `text`, in flight (label, title, PR number, status), next (in order, with
 notes), and done (label, title, PR number, the first sentence of the summary).
 Titles past 90 characters and sentences past 160 end in `…`. The digest is at
@@ -352,6 +389,7 @@ header names the portfolio, the mode and the thresholds. Then, per repo:
 ```
 == api (claude-gh) ==
 PM: live (idle, heard from 5m ago)
+Stream web: pm-api-web live · 1 in flight · 2 queued
 Work: 2 in flight · 4 next (PM queue) · merged 1 in 24h, 5 in 7d
 ⚠ in review over 3d: PR #41 (4d)
 ⚠ queued over 7d, never dispatched: #7 (9d)
@@ -360,7 +398,9 @@ Handoff (pm-api, claude, written 2h ago):
   …
 ```
 
-`Signals: none.` stands in for a repo with no signal, and the trend lists only
+A `Stream` line per stream PM (#415) names its role, the address a director
+sends a directive to; `Work` counts the whole repo. `Signals: none.` stands in
+for a repo with no signal, and the trend lists only
 the counts that changed (`no change.` when none did); there is no trend line
 without a history day to compare with. Each repo's block is at most 10 lines,
 its handoff note at most 6 (the last saying how many lines were cut and where

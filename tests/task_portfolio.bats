@@ -183,10 +183,40 @@ $T/gits/c"
   assert_line "work: added $T/gits/a-worktrees/x -> $T/gits/a"
   repos_of work
   assert_output "$T/gits/a"
-  # A glob over a worktree base resolves the same way.
+}
+
+@test "a glob skips a linked worktree: its repo is listed once in show and add (#426)" {
+  mkrepo "$T/gits/work/app"
+  git -C "$T/gits/work/app" worktree add -q "$T/gits/work/app-skill" -b skill
+  tp add work "$T/gits/work/*"
+  assert_success
+  assert_output "work: added $T/gits/work/* -> $T/gits/work/app"
+  tp show work
+  assert_success
+  run grep -c "^    $T/gits/work/app  " <<<"$output"
+  assert_output "1"
+  repos_of work
+  assert_output "$T/gits/work/app"
+}
+
+@test "a glob matching only a linked worktree resolves to nothing; its explicit path still names the repo (#426)" {
+  mkrepo "$T/gits/a"
+  git -C "$T/gits/a" worktree add -q "$T/gits/a-worktrees/x" -b task/x
   tp add wt "$T/gits/a-worktrees/*"
+  assert_success
+  assert_output "wt: added $T/gits/a-worktrees/* (missing for now)"
   repos_of wt
-  assert_output "$T/gits/a"
+  assert_output ""
+  tp add path "$T/gits/a-worktrees/x"
+  assert_output "path: added $T/gits/a-worktrees/x -> $T/gits/a"
+}
+
+@test "a glob lists a repo once when two matches resolve to it (#426)" {
+  mkrepo "$T/gits/a"
+  ln -s "$T/gits/a" "$T/gits/a-link"
+  tp add work "$T/gits/*"
+  assert_success
+  assert_output "work: added $T/gits/* -> $T/gits/a"
 }
 
 @test "a repo may be in two portfolios" {

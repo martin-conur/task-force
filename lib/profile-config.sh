@@ -554,7 +554,8 @@ _pc_test() {
     # No radio identity: the run registers nothing and wakes no one. And no
     # bearer token from this shell: the profile's x-api-key is the only
     # credential the gateway should see (spike, section 6).
-    unset TASK_FORCE_ROLE TASK_FORCE_PM_ROLE TASK_FORCE_AUTO_SUBMIT TASK_FORCE_LOADOUT ZELLIJ_TAB \
+    unset TASK_FORCE_ROLE TASK_FORCE_PM_ROLE TASK_FORCE_PM_STREAM TASK_FORCE_AUTO_SUBMIT \
+          TASK_FORCE_LOADOUT ZELLIJ_TAB \
           ANTHROPIC_AUTH_TOKEN
     aw_profile_export
     exec claude -p "$_PC_TEST_PROMPT" --model "$AW_PROFILE_MODEL" \

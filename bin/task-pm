@@ -10,6 +10,8 @@ set -euo pipefail
 # Renames the current zellij tab to "pm-<reponame>" (per-repo role, #165) and
 # exec's the agent's PM entrypoint so the project's session-start hook registers
 # the PM mailbox. --also <repo> aliases other repos' PM addresses onto this tab.
+# --stream <name> makes it pm-<reponame>-<name> instead, a second independent
+# PM on the same repo (#415).
 
 src="${BASH_SOURCE[0]}"
 while [ -L "$src" ]; do
@@ -67,6 +69,7 @@ ALSO_REPOS=()
 AUTO_SUBMIT=""
 FORCE=""
 PROFILE=""
+STREAM=""
 if ((${#AW_REMAINING_ARGS[@]})); then
   set -- "${AW_REMAINING_ARGS[@]}"
 else
@@ -79,7 +82,7 @@ while [[ $# -gt 0 ]]; do
 Usage: task-pm [--impl <name> | --agent <claude|kiro>]
                [--also <repo-path-or-name> ...]
                [--auto-submit | --no-auto-submit] [--force]
-               [--profile <name>]
+               [--profile <name>] [--stream <name>]
 
 Rename the current zellij tab to "pm-<reponame>" and launch the PM agent
 in-place (claude /pm on claude loadouts, kiro-cli chat --agent pm on kiro
@@ -106,6 +109,24 @@ loadouts). Run from inside a task-force-initialized git repo.
 --profile <name>    Launch the PM with profile <name> from
                     ~/.task-force/profiles.toml (#355): a gateway's base URL,
                     model pins and the variable its key is read from.
+--stream <name>     Run this PM as stream <name> of the repo (#415):
+                    pm-<reponame>-<name>, beside the default pm-<reponame>.
+                    [a-z0-9] only, no '-'. See "Streams" below.
+
+Streams (#415): two unrelated workstreams in one repo, each with its own PM.
+Each stream PM has its own radio address, inbox, Next queue and handoff note,
+and one live PM per stream is enforced as for the default one (--force as
+there). Workers and reviewers it dispatches report to it: task-work and
+task-reviewer read the stream from this PM's environment, and
+task-recreate-worker restores it from the worktree's sidecar. Its start
+digest shows only its own in-flight work and queue; the tracker backlog is
+shared by every PM on the repo. A stream name with a '-' is refused: repo
+api's stream web-v2 and repo api-web's stream v2 would share one address. So
+is one that would be another repo's PM address (a repo named
+<reponame>-<name>), and the default PM of a repo named <p>-<s> while repo
+<p> has a stream <s> (--force overrides that one). The alternative is a
+second clone in a folder of its own, which costs a clone and an install and
+shows on task-monitor as a separate repo.
 
 Directors (#414): when this repo, or an --also repo, is in a portfolio
 (task-portfolio), the PM is launched with TASK_FORCE_DIRECTOR_ROLES set to
@@ -120,9 +141,11 @@ Environment:
                     kiro chat.defaultModel setting.
 
 The tab is renamed by its own id, never whichever tab has focus (#358).
-Workers reach this PM with `--to pm`, which radio resolves to pm-<reponame>.
+Workers reach this PM with `--to pm`, which radio resolves to the PM that
+dispatched them: pm-<reponame>, or pm-<reponame>-<stream> under --stream.
 
-One live PM (#301): task-pm refuses while this repo's PM session has a
+One live PM (#301), per stream: task-pm refuses while this repo's (or this
+stream's) PM session has a
 heartbeat under an hour old and a tab that is not this one, naming the agent;
 --force overrides. A session live in this tab is a handoff and goes through.
 Whenever it goes ahead over an earlier session file it retires it with
@@ -163,6 +186,13 @@ EOF
       PROFILE="${1#--profile=}"
       [[ -n "$PROFILE" ]] || { echo "Error: --profile needs a profile name" >&2; exit 1; }
       shift ;;
+    --stream)
+      [[ -n "${2:-}" ]] || { echo "Error: --stream needs a stream name" >&2; exit 1; }
+      STREAM="$2"; shift 2 ;;
+    --stream=*)
+      STREAM="${1#--stream=}"
+      [[ -n "$STREAM" ]] || { echo "Error: --stream needs a stream name" >&2; exit 1; }
+      shift ;;
     *) echo "Error: unknown argument '$1' (see task-pm --help)" >&2; exit 1 ;;
   esac
 done
@@ -183,7 +213,6 @@ REPO_ROOT=$(git rev-parse --show-toplevel)
 # (RC-2/RC-6): basename(REPO_ROOT) is the worktree slug when run from a linked
 # worktree, and a dotted repo name would yield an unregisterable role.
 REPO_NAME=$(aw_main_repo_name "$REPO_ROOT")
-PM_ROLE="pm-${REPO_NAME}"
 # Fail fast BEFORE touching the tab or launching (#165 RC-6): a PM that renames
 # its tab and then dies on `radio register` (invalid role) runs sessionless.
 case "$REPO_NAME" in
@@ -192,6 +221,30 @@ case "$REPO_NAME" in
     echo "       rename the repository directory to [a-z0-9-] so the PM can register." >&2
     exit 1 ;;
 esac
+# A stream (#415) is pm-<reponame>-<stream>. Same fail-fast placement: a bad
+# name, or a role that is another repo's PM address, stops here.
+if [[ -n "$STREAM" ]] && ! aw_pm_stream_valid "$STREAM"; then
+  echo "Error: stream name '$STREAM' must be [a-z0-9] only, with no '-': repo api's" >&2
+  echo "       stream web-v2 and repo api-web's stream v2 would both be pm-api-web-v2." >&2
+  exit 1
+fi
+_clash=$(aw_pm_stream_clash "$REPO_ROOT" "$REPO_NAME" "$STREAM")
+if [[ -n "$_clash" && -n "$STREAM" ]]; then
+  echo "Error: stream '$STREAM' would make this PM pm-${REPO_NAME}-${STREAM}, but $_clash." >&2
+  echo "       Two PMs on one address share one inbox. Pick another stream name." >&2
+  exit 1
+fi
+# The other direction: this repo's default PM is another repo's stream PM.
+# --force overrides, for a stream that is long gone but left its files.
+if [[ -n "$_clash" && -z "$FORCE" ]]; then
+  echo "Error: this repo's PM would be pm-${REPO_NAME}, but $_clash." >&2
+  echo "       Two PMs on one address share one inbox. Stop using that stream, or run" >&2
+  echo "       task-pm --force if it is gone for good." >&2
+  exit 1
+fi
+PM_ROLE=$(aw_pm_role "$REPO_NAME" "$STREAM")
+PM_SCOPE="for this repo"
+[[ -n "$STREAM" ]] && PM_SCOPE="for stream '$STREAM' of this repo"
 # Same fail-fast placement, and for the same reason as the REPO_NAME check
 # above (#165 RC-6): a PM that renames its tab and *then* fails runs sessionless.
 # kiro-cli does not fail on an unresolvable --agent, it falls back to a hookless
@@ -209,15 +262,17 @@ if [[ -n "$PROFILE" ]]; then
   aw_profile_load "$PROFILE" "$AGENT" || exit 1
 fi
 
-# One live PM per repo (#301), checked before the tab rename like the
-# fail-fast checks above: lib/role-launch.sh.
+# One live PM per repo (#301), per stream since #415, checked before the tab
+# rename like the fail-fast checks above: lib/role-launch.sh.
 RADIO="$BIN_DIR/radio"
 # This PM's own tab (#358), by the pane we run in, not by focus: the user may
 # have switched tabs since starting task-pm. Empty when it cannot be told.
 PM_TAB_ID=""
 aw_in_zellij && PM_TAB_ID=$(aw_zellij_own_tab_id || true)
 if [[ -z "$FORCE" ]]; then
-  aw_role_refuse_if_live "$RADIO" "$PM_ROLE" "$PM_TAB_ID" PM "for this repo" task-pm || exit 1
+  _retry=task-pm
+  [[ -n "$STREAM" ]] && _retry="task-pm --stream $STREAM"
+  aw_role_refuse_if_live "$RADIO" "$PM_ROLE" "$PM_TAB_ID" PM "$PM_SCOPE" "$_retry" || exit 1
 fi
 
 cd "$REPO_ROOT"
@@ -257,6 +312,15 @@ done
 
 export TASK_FORCE_ROLE="$PM_ROLE"
 export ZELLIJ_TAB="$PM_ROLE"
+# The stream (#415), for what this PM runs: task-work and task-reviewer report
+# their agents to it, and task-monitor-queue keeps its queue and note apart.
+# The default stream unsets it, an inherited value included.
+if [[ -n "$STREAM" ]]; then
+  export TASK_FORCE_PM_STREAM="$STREAM"
+  echo "Stream: $STREAM ($PM_ROLE)"
+else
+  unset TASK_FORCE_PM_STREAM
+fi
 # The directors above this PM (#414): every portfolio holding this repo or an
 # --also repo. The PM's register names them, and `radio send --to director`
 # fans an escalation out to each. In no portfolio it is unset, an inherited

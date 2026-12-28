@@ -39,3 +39,100 @@ aw_main_repo_name() {
   root=$(aw_main_repo_root "$dir") || root="$dir"
   aw_sanitize_repo_name "$(basename "$root")"
 }
+
+# ----- PM streams (#415) -----------------------------------------------------
+#
+# `task-pm --stream <name>` runs a second, independent PM on one repo:
+# pm-<reponame>-<stream>, beside the default pm-<reponame>. Each stream has its
+# own radio address, queue and handoff note; the default stream keeps the
+# storage it always had. The stream travels to the PM's children as
+# TASK_FORCE_PM_STREAM, next to the TASK_FORCE_ROLE it is part of.
+
+# A stream name is [a-z0-9] and nothing else: no `-`. With one allowed, repo
+# `api` stream `web-v2` and repo `api-web` stream `v2` would both be
+# pm-api-web-v2, one inbox for two PMs. Without, a role pm-<x>-<s> splits
+# into its repo and stream at its last `-`, and only one repo can claim it.
+aw_pm_stream_valid() {
+  [[ "$1" =~ ^[a-z0-9]+$ ]]
+}
+
+# aw_pm_role <repo-name> [<stream>]: the PM's radio role.
+aw_pm_role() {
+  if [[ -n "${2:-}" ]]; then
+    printf 'pm-%s-%s' "$1" "$2"
+  else
+    printf 'pm-%s' "$1"
+  fi
+}
+
+# aw_pm_stream_of_env <repo-name>: the stream of the PM this process runs
+# under, when that PM is <repo-name>'s: TASK_FORCE_PM_STREAM, trusted only when
+# TASK_FORCE_ROLE is that stream's role. Empty for the default stream, for an
+# --also repo (whose address is an alias of the PM's own), and outside a PM.
+aw_pm_stream_of_env() {
+  local s="${TASK_FORCE_PM_STREAM:-}"
+  [[ -n "$s" ]] || return 0
+  [[ "${TASK_FORCE_ROLE:-}" == "pm-$1-$s" ]] || return 0
+  printf '%s' "$s"
+}
+
+# aw_dispatching_pm_role <repo-name>: the PM a worker or reviewer launched
+# from here reports to. A stream PM dispatching in its own repo gets its own
+# role; everything else gets the repo's default PM, as before streams.
+aw_dispatching_pm_role() {
+  aw_pm_role "$1" "$(aw_pm_stream_of_env "$1")"
+}
+
+# aw_pm_stream_dir <repo-name> [<stream>]: where the PM's queue and handoff
+# note live. The default stream keeps ${TASK_FORCE_HOME}/monitor/<repo>, so
+# nothing migrates; a stream is a directory below it.
+aw_pm_stream_dir() {
+  local d="${TASK_FORCE_HOME:-$HOME/.task-force}/monitor/$1"
+  [[ -n "${2:-}" ]] && d="$d/streams/$2"
+  printf '%s' "$d"
+}
+
+# aw_pm_stream_clash <repo-root> <repo-name> [<stream>]: why this repo's PM
+# role, pm-<repo-name>[-<stream>], would be another repo's PM address, on
+# stdout, or nothing. Both directions:
+#   - a stream: a repo named <repo>-<stream> (the second-clone alternative to a
+#     stream is exactly that) owns pm-<repo>-<stream>. Evidence, any of: a
+#     radio session of that role registered from another repo, the board's
+#     cache for a repo of that name, or a git repo of that name beside this one.
+#   - the default PM of a repo named <p>-<s>: repo <p>'s stream <s> owns
+#     pm-<p>-<s> already when it has a queue or note on disk, or a session of
+#     that role registered from repo <p>.
+aw_pm_stream_clash() {
+  local root="$1" name="$2" stream="${3:-}" role f rn sib tf p s
+  tf="${TASK_FORCE_HOME:-$HOME/.task-force}"
+  role=$(aw_pm_role "$name" "$stream")
+  f="$tf/radio/sessions/$role.info"
+  if [[ -f "$f" ]]; then
+    rn=$(grep -E '^REPO_NAME=' "$f" 2>/dev/null | head -1 | cut -d= -f2-)
+    if [[ -n "$rn" && "$rn" != "$name" ]]; then
+      printf "%s is already the PM of repo '%s' (radio session %s)" "$role" "$rn" "$f"
+      return 0
+    fi
+  fi
+  if [[ -z "$stream" ]]; then
+    [[ "$name" == *-* ]] || return 0
+    p="${name%-*}" s="${name##*-}"
+    if [[ -d "$tf/monitor/$p/streams/$s" ]]; then
+      printf "repo '%s' has a stream '%s' (%s), whose PM is %s" "$p" "$s" "$tf/monitor/$p/streams/$s" "$role"
+    fi
+    return 0
+  fi
+  if [[ -d "$tf/monitor/$name-$stream" ]]; then
+    printf "repo '%s' is on the board (%s), and its PM is %s" "$name-$stream" "$tf/monitor/$name-$stream" "$role"
+    return 0
+  fi
+  for sib in "$(dirname "$root")"/*; do
+    [[ -d "$sib/.git" || -f "$sib/.git" ]] || continue
+    [[ "$sib" != "$root" ]] || continue
+    if [[ "$(aw_sanitize_repo_name "$(basename "$sib")")" == "$name-$stream" ]]; then
+      printf "repo %s sits beside this one, and its PM is %s" "$sib" "$role"
+      return 0
+    fi
+  done
+  return 0
+}

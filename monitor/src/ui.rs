@@ -10,8 +10,11 @@ use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::app::{director_needs_you, pm_needs_you, rows, worker_needs_you, App, OvRow, Row, View};
-use crate::snapshot::{Director, DoneItem, Handoff, InFlight, NextItem, Pm, Repo};
+use crate::app::{
+    director_needs_you, pm_needs_you, rows, stream_needs_you, worker_needs_you, App, OvRow, Row,
+    View,
+};
+use crate::snapshot::{Director, DoneItem, Handoff, InFlight, NextItem, Pm, Repo, Stream};
 
 /// How long a flash message stays in the footer.
 const FLASH_SECS: i64 = 6;
@@ -208,6 +211,7 @@ fn overview(f: &mut Frame, app: &App, area: Rect) {
             match *row {
                 OvRow::Director(_) | OvRow::Repo(_) => None,
                 OvRow::Pm(_) => Some(pm_agent(repo)),
+                OvRow::Stream(_, s) => Some(stream_agent(repo, &repo.streams[s])),
                 OvRow::Worker(_, j) => Some(worker_agent(repo, &repo.in_flight[j])),
                 OvRow::Reviewer(_, j, k) => Some(reviewer_agent(repo, &repo.in_flight[j], k)),
             }
@@ -235,6 +239,7 @@ fn overview(f: &mut Frame, app: &App, area: Rect) {
             OvRow::Director(_) => unreachable!("in no repo"),
             OvRow::Repo(_) => repo_line(repo, selected, name_w, w),
             OvRow::Pm(_) => pm_line(repo, selected, agent_w, w),
+            OvRow::Stream(_, s) => stream_line(repo, &repo.streams[s], selected, agent_w, w),
             OvRow::Worker(_, j) => worker_line(repo, &repo.in_flight[j], selected, agent_w, w),
             OvRow::Reviewer(_, j, k) => {
                 reviewer_line(repo, &repo.in_flight[j], k, selected, agent_w, w)
@@ -305,6 +310,12 @@ fn agent_text(agent: &str, profile: Option<&str>) -> String {
 
 fn pm_agent(repo: &Repo) -> String {
     let pm = &repo.pm;
+    let agent = pm.agent.as_deref().or(repo.agent.as_deref()).unwrap_or("?");
+    agent_text(agent, pm.profile.as_deref())
+}
+
+fn stream_agent(repo: &Repo, st: &Stream) -> String {
+    let pm = &st.pm;
     let agent = pm.agent.as_deref().or(repo.agent.as_deref()).unwrap_or("?");
     agent_text(agent, pm.profile.as_deref())
 }
@@ -483,6 +494,35 @@ fn pm_line(repo: &Repo, selected: bool, agent_w: usize, w: usize) -> Line<'stati
         dim(),
         Span::styled(title.join(" · "), Style::default().fg(Color::Yellow)),
         pm_needs_you(repo),
+        w,
+    )
+}
+
+/// A stream PM (#415), as the default PM's row with the stream's name for a
+/// label: `PM api  claude  ⏸  idle  ✉ 1 unread`. Its workers sit under it.
+fn stream_line(
+    repo: &Repo,
+    st: &Stream,
+    selected: bool,
+    agent_w: usize,
+    w: usize,
+) -> Line<'static> {
+    let pm = &st.pm;
+    let agent = stream_agent(repo, st);
+    let words = pm.shown_state().unwrap_or("no session");
+    let unread = (pm.unread > 0).then(|| format!("✉ {} unread", pm.unread));
+    let title: Vec<String> = auto_submit_text(pm).into_iter().chain(unread).collect();
+    let label = format!("PM {}", st.name.as_deref().unwrap_or("?"));
+    agent_line(
+        selected,
+        &label,
+        &agent,
+        agent_w,
+        pm.shown_state(),
+        words,
+        dim(),
+        Span::styled(title.join(" · "), Style::default().fg(Color::Yellow)),
+        stream_needs_you(st),
         w,
     )
 }
@@ -1416,6 +1456,19 @@ mod tests {
         a.key(crate::app::Key::Char('!'), now());
         let s = overview_lines(&mut a, 120);
         assert!(s[0].contains("nothing needs you"), "{s:?}");
+    }
+
+    #[test]
+    fn overview_shows_a_stream_pm_row_by_its_stream_name() {
+        let mut a = app(crate::app::tests::STREAMS, false);
+        let s = overview_lines(&mut a, 120);
+        let b = line_with(&s, "PM b");
+        assert!(
+            b.contains("busy") && b.contains("✉ 2 unread") && b.contains("← you"),
+            "{s:?}"
+        );
+        let a_row = line_with(&s, "PM a");
+        assert!(a_row.contains("idle") && !a_row.contains("← you"), "{s:?}");
     }
 
     #[test]

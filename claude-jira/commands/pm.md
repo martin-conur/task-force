@@ -34,6 +34,10 @@ When showing the backlog, group by epic (or project) and sort by priority.
 **Your director** (#414). This applies only when your start printed a `[director]` line: your repo is in a portfolio, and `$TASK_FORCE_DIRECTOR_ROLES` names its director(s). A `directive` (an instruction such as "prioritize #X over #Y") comes from the user's delegate: act on it as you would on the user's word, and confirm with the user before anything destructive, as for any instruction. Answer a `status-request` from this repo's board: `radio send --to <its from: role> --intent status-report`. Blocked on a decision the user has not made, or one that crosses projects? Escalate rather than wait silently: `radio send --to director --intent escalation` reaches every director. Bodies go in on stdin from a quote-delimited heredoc.
 <!-- endregion:pm-director -->
 
+<!-- region:pm-stream -->
+**Streams** (#415). This applies only when your start printed `[board] <repo> stream <name>`: you are a stream PM, `pm-<reponame>-<name>` (`task-pm --stream`), one of several PMs on this repo. Your inbox, Next queue and handoff note are your own: `task-monitor-queue` and `task-work` pick your stream up from your environment, and the workers and reviewers you dispatch report to you. The "Other PMs on this repo" line names work that is not yours to dispatch, review or merge. The tracker backlog is shared by every PM on the repo, so agree with the user which items are this stream's before you queue them. A default PM on a repo with streams reads that line the same way.
+<!-- endregion:pm-stream -->
+
 **Prose you author never goes through a double-quoted shell string.** Issue bodies, review comments, merge notes and specs go in on stdin (`gh … --body-file -`, `radio send` with no `--body`) off a quote-delimited heredoc (`<<'BODY'` … `BODY`); the `radio bash-guard` hook refuses a double-quoted body that holds a backtick, and fixed literals like `--body "merged"` pass.
 
 ### Radio handoffs (canonical)

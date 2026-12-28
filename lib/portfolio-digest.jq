@@ -49,6 +49,13 @@ def trend_metrics:
                elif .pm.state == null then "no session"
                elif $d.pm_live then "live (\(.pm.state), heard from \(age(.pm.last_heartbeat; $now) // "?") ago)"
                else "not live (\(.pm.state), last heard \(age(.pm.last_heartbeat; $now) // "?") ago)" end) ),
+          # Each stream PM (task-pm --stream, #415) is a unit of its own: an
+          # address the director can send a directive to.
+          ( (.streams // [])[]
+            | "Stream \(.name): \(.role) "
+              + (if .live then "live" elif .pm.state == null then "no session"
+                 else "not live (last heard \(age(.pm.last_heartbeat; $now) // "?") ago)" end)
+              + " · \(.in_flight) in flight · \(.next.items | length) queued" ),
           ( "Work: \(.in_flight | length) in flight · \(.next.items | length) next"
             + (if .next.source == "queue" then " (PM queue)" elif .next.source == "tracker" then " (tracker backlog)" else "" end)
             + (if $d.merges == null then " · merges unknown (the forge has not answered)"

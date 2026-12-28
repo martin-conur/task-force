@@ -337,6 +337,16 @@ teardown() {
   assert_stub_called zellij "TASK_FORCE_PM_ROLE=pm-${rn}"
 }
 
+@test "claude task-reviewer: dispatched by a stream PM, the verdict goes to that PM (#415)" {
+  local rn
+  rn=$(printf '%s' "$REPO_NAME" | tr '[:upper:]' '[:lower:]' | tr ' ' '-' | sed 's/[^a-z0-9-]//g')
+  TASK_FORCE_ROLE="pm-${rn}-api" TASK_FORCE_PM_STREAM=api AW_IMPL=claude-gh run "$TASK_REVIEWER" 42
+  assert_success
+  assert_stub_called zellij "TASK_FORCE_PM_ROLE=pm-${rn}-api "
+  run grep '^PM_ROLE=' "$WORKTREE_BASE/.review-pr42.info"
+  assert_output "PM_ROLE=pm-${rn}-api"
+}
+
 # ---------------------------------------------------------------------------
 # Errors
 # ---------------------------------------------------------------------------

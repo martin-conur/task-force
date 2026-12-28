@@ -55,8 +55,9 @@ several unrelated projects together: `task-monitor --portfolio <name>` and
 
 Entries resolve when read, not when added, so a glob picks up a repo cloned
 later. A path inside a git repo, a linked worktree included, stands for that
-repo's main checkout. A glob keeps only the repos it matches: a plain
-directory, or a directory inside a repo, is skipped. A repo may be in several
+repo's main checkout. A glob keeps only the repos it matches, each once: a
+plain directory, a directory inside a repo, or a linked worktree is skipped
+(name the main checkout, or let the glob match it). A repo may be in several
 portfolios.
 
 Names are lowercase letters, digits and dashes. The files are

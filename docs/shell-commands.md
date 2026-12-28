@@ -622,8 +622,12 @@ cloned later. `lib/portfolio.sh` is the one resolver, sourced by
   `lib/repo-name.sh`'s common-dir logic, so a linked worktree's path names its
   repo. Paths come out physical (symlinks resolved), so one repo is one path
   however it was named.
-- A glob keeps only matches that are the top of a git worktree. A plain
-  directory, or a directory inside a repo, is skipped silently.
+- A glob keeps only matches that are the top of a repo's main checkout, each
+  repo once. A plain directory, a directory inside a repo, or a **linked
+  worktree** is skipped silently (#426): a worktree is not a separate repo, and
+  its main checkout is either matched by the glob too or deliberately left out.
+  A glob that matches only worktrees is `missing`; name the main checkout, or
+  the worktree's path, to include the repo.
 - A path that does not exist, or a glob that matches nothing, is `missing` in
   `show`; an existing path in no repo is `not a git repo`. Neither is an error,
   and neither reaches the snapshot.

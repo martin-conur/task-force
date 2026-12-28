@@ -43,9 +43,15 @@ def trend_metrics:
     | . as $r
     | (.delivery // {}) as $d
     | "",
-      ( [ "== \(.name) (\(.loadout // "not initialized")) ==",
+      # Same-named clones (#427) are told apart by their path.
+      ( [ "== \(.name) (\(.loadout // "not initialized"))\(if .name_clash != null then " at \(.name_clash.path)" else "" end) ==",
           ( "PM: "
-            + (if .pm.alias_of != null then "via \(.pm.alias_of)" + (if $d.pm_live then "" else ", not live" end)
+            # A same-named clone that does not own pm-<name> (#427): its PM
+            # address is the other clone's, so it has none of its own.
+            + (if .name_clash != null and (.name_clash.is_owner | not) then
+                 (if .name_clash.owner == null then "none: no pm-\(.name) session names a clone of this name"
+                  else "none of its own: pm-\(.name) is \(.name_clash.owner)'s" end)
+               elif .pm.alias_of != null then "via \(.pm.alias_of)" + (if $d.pm_live then "" else ", not live" end)
                elif .pm.state == null then "no session"
                elif $d.pm_live then "live (\(.pm.state), heard from \(age(.pm.last_heartbeat; $now) // "?") ago)"
                else "not live (\(.pm.state), last heard \(age(.pm.last_heartbeat; $now) // "?") ago)" end) ),
@@ -62,7 +68,8 @@ def trend_metrics:
                else " · merged \($d.merges.last_24h) in 24h, \($d.merges.last_7d) in 7d" end)
             + (if .forge.stale and .forge.fetched_at != null then " · PR state \(age(.forge.fetched_at; $now)) old" else "" end) ),
           ( if (($d.signals // []) | length) == 0 then "Signals: none."
-            else ($d.signals[] | "⚠ " + (.text | clip(160))) end ),
+            # A name clash names whole paths, which a clip would cut.
+            else ($d.signals[] | "⚠ " + (if .kind == "name-clash" then .text else (.text | clip(160)) end)) end ),
           ( $d.trend // empty
             | .counts as $prior
             | [trend_metrics[] | . as [$k, $w]

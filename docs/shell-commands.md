@@ -874,7 +874,47 @@ long gone.
 
 The alternative is a second clone in a folder of its own: its PM is
 `pm-<folder>`, which works today, but costs a full clone and a second install,
-and task-monitor shows the stream as a separate repo.
+and task-monitor shows the stream as a separate repo. The folder needs a name
+of its own too; see the next section.
+
+## Two clones with one folder name
+
+**Same-named clones** (#427) — a repo's task-force identity is the basename of
+its main checkout (`lib/repo-name.sh`). Radio roles (`pm-<name>`,
+`worker-<name>-<slug>`), the monitor cache (`$TASK_FORCE_HOME/monitor/<name>/`),
+the Next queue and the handoff note are all keyed by it. Two clones of one
+remote in different parent folders, `~/gits/work/etl` and `/srv/work/etl`, are
+both `etl`: one PM address, one inbox, one queue, one note. The identity
+scheme is unchanged (making it path-qualified would touch every role name);
+the clash is detected instead, from the path radio already records: a session
+file's `REPO=`.
+
+- **`task-pm`** refuses in a checkout when its role's session file has a
+  `REPO=` that resolves to a *different* main checkout of the same name, live
+  or not, naming both paths and the fix. `--force` takes the address over, as
+  for a live PM (#301). A `REPO=` that is a worktree of this checkout is this
+  checkout, and one whose path no longer exists names nothing. Stream roles
+  (`--stream`) are checked the same way.
+- **`task-init`** warns, once, when another main checkout with the same name
+  has radio state: a session file (a PM's or a worker's) whose `REPO=` resolves
+  to it. It installs anyway.
+- **`task-portfolio add` and `show`** warn when two members resolve to the same
+  repo name, listing the paths. **`task-director`** warns at launch about the
+  same, and about a member whose `pm-<name>` session registered from a clone
+  outside the portfolio: a directive would reach that clone's PM.
+- **The snapshot and the portfolio digest** attach the name-keyed state (the
+  PM's session and unread mail, the queue, the handoff note, stream PMs and
+  the forge cache) only to the clone that `pm-<name>.info`'s `REPO=` names.
+  Workers and reviewers stay with the clone their own `REPO=` (a worktree)
+  belongs to. Every clone's repo object carries `name_clash: {paths, owner}`,
+  with `--portfolio` a `name-clash` delivery signal, and the digest's header
+  names each clone's path; the other clone's PM line says whose `pm-<name>`
+  is. With no session naming any of them, none gets the name's state.
+
+The fix is to rename one of the folders, or remove the stale clone.
+`radio register` itself has warned about this since #165, but `task-pm`
+retires the old session file before the new register runs, so that warning
+never fired for a PM it launched.
 
 
 ## Loadout differences

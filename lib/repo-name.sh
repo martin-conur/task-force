@@ -136,3 +136,70 @@ aw_pm_stream_clash() {
   done
   return 0
 }
+
+# ----- same-named clones (#427) ----------------------------------------------
+#
+# A repo's identity is its main checkout's basename, so two clones in different
+# parent folders (~/gits/work/etl, /private/var/work/etl) are both `etl`: one
+# pm-etl, one queue, one handoff note. The identity scheme stays as it is; these
+# detect the clash so the launchers and the board can refuse or say so. Radio's
+# session files record the path a role registered from (REPO=), which is what
+# tells the two apart.
+
+# aw_physical_dir <dir>: <dir> with symlinks resolved (/var → /private/var on
+# macOS), so one checkout is one string. Fails when <dir> is not a directory.
+aw_physical_dir() {
+  [[ -n "$1" && -d "$1" ]] || return 1
+  (cd -P "$1" 2>/dev/null && pwd -P)
+}
+
+# aw_session_main_root <session-file>: the physical main checkout of the repo
+# the session registered from, its REPO= resolved through git. Empty, and
+# non-zero, when REPO= is not a directory in a git repo any more (a stale clone,
+# a bare --also name): such a file names no checkout to clash with.
+aw_session_main_root() {
+  local repo root
+  repo=$(grep -E '^REPO=' "$1" 2>/dev/null | head -1 | cut -d= -f2-)
+  [[ -n "$repo" && -d "$repo" ]] || return 1
+  root=$(aw_main_repo_root "$repo") || return 1
+  [[ -n "$root" ]] || return 1
+  aw_physical_dir "$root"
+}
+
+# aw_role_clone_clash <repo-root> <role>: the other main checkout that <role>'s
+# radio session file registered from, when it is a different checkout with this
+# repo's name; nothing otherwise. A session of the role from a repo with
+# another name is aw_pm_stream_clash's case, not this one.
+aw_role_clone_clash() {
+  local root="$1" role="$2" f mine other
+  f="${TASK_FORCE_HOME:-$HOME/.task-force}/radio/sessions/$role.info"
+  [[ -f "$f" ]] || return 0
+  other=$(aw_session_main_root "$f") || return 0
+  mine=$(aw_physical_dir "$(aw_main_repo_root "$root" 2>/dev/null || printf '%s' "$root")") || mine="$root"
+  [[ "$other" != "$mine" ]] || return 0
+  [[ "$(aw_sanitize_repo_name "$(basename "$other")")" == "$(aw_main_repo_name "$root")" ]] || return 0
+  printf '%s' "$other"
+}
+
+# aw_repo_name_clones <repo-root>: every other main checkout with this repo's
+# name that has radio state, one per line, sorted: a session file whose REPO=
+# resolves to it, a PM's or a worker's alike.
+aw_repo_name_clones() {
+  local root="$1" name mine f rn other
+  name=$(aw_main_repo_name "$root")
+  mine=$(aw_physical_dir "$(aw_main_repo_root "$root" 2>/dev/null || printf '%s' "$root")") || mine="$root"
+  for f in "${TASK_FORCE_HOME:-$HOME/.task-force}/radio/sessions"/*.info; do
+    [[ -f "$f" ]] || continue
+    rn=$(grep -E '^REPO_NAME=' "$f" 2>/dev/null | head -1 | cut -d= -f2-)
+    # An alias session (task-pm --also) records no REPO_NAME=; its role says it.
+    if [[ -z "$rn" ]]; then
+      [[ "$(basename "$f" .info)" == "pm-$name" ]] || continue
+    else
+      [[ "$rn" == "$name" ]] || continue
+    fi
+    other=$(aw_session_main_root "$f") || continue
+    [[ "$other" != "$mine" ]] || continue
+    [[ "$(aw_sanitize_repo_name "$(basename "$other")")" == "$name" ]] || continue
+    printf '%s\n' "$other"
+  done | sort -u
+}

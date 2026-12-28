@@ -163,4 +163,25 @@ if [[ ! -x "$IMPL_INIT" ]]; then
   exit 1
 fi
 
+# Another clone with this folder name (#427): a repo's task-force identity is
+# its main checkout's basename, so a clone elsewhere that already has radio
+# state (a PM's or a worker's session) shares this one's PM address, queue and
+# handoff note. Warn once, naming the paths; installing goes ahead.
+# shellcheck source=lib/repo-name.sh
+source "$REPO_ROOT/lib/repo-name.sh"
+_here=$(aw_main_repo_root "$PWD" 2>/dev/null || true)
+if [[ -n "$_here" ]]; then
+  _clones=$(aw_repo_name_clones "$_here" 2>/dev/null || true)
+  if [[ -n "$_clones" ]]; then
+    _name=$(aw_main_repo_name "$_here")
+    {
+      echo "Warning: another checkout named '$_name' already has task-force radio state:"
+      printf '%s\n' "$_clones" | sed 's/^/           /'
+      echo "         A repo's identity is its folder name, so this one would share its PM address"
+      echo "         (pm-$_name), Next queue and handoff note. Rename one of the folders, or remove"
+      echo "         the stale clone. task-pm here refuses while that PM's session names the other path."
+    } >&2
+  fi
+fi
+
 exec "$IMPL_INIT" $FORCE_FLAG ${PASSTHROUGH[@]+"${PASSTHROUGH[@]}"}

@@ -81,6 +81,10 @@ A fresh start prints the portfolio digest
 the previous director's handoff note (task-monitor-queue handoff
 --portfolio <portfolio>). The tab is renamed by its own id (#358).
 
+A repo's PM address is pm-<folder name> (#427). The launch warns when two
+members share a folder name, or when a member's pm-<name> session registered
+from another clone of that name: a directive would reach the wrong PM.
+
 Background and history: docs/shell-commands.md in the task-force repo.
 EOF
   exit "${1:-0}"
@@ -124,6 +128,30 @@ aw_portfolio_valid_name "$PORTFOLIO" \
 # Every check fails before the tab is touched (#165 RC-6): a director that
 # renames its tab and then dies runs sessionless.
 aw_portfolio_entries "$PORTFOLIO" >/dev/null || exit 1
+
+# The PMs this director will address are pm-<repo-name> (#414), and a name is a
+# folder name (#427). Say so when that address is ambiguous, before launch:
+#   - two members share a name: one pm-<name> for both;
+#   - a member's pm-<name> session registered from another clone of that name,
+#     outside the portfolio: a directive would reach that clone's PM.
+# A warning, not a refusal: the director owns no PM address, and the fix
+# (rename a folder, remove a stale clone) is the user's.
+_clashes=$(aw_portfolio_name_clashes "$PORTFOLIO" 2>/dev/null || true)
+if [[ -n "$_clashes" ]]; then
+  while IFS=$'\t' read -r _rn _rest; do
+    echo "Warning: portfolio $PORTFOLIO holds more than one repo named '$_rn' ($(printf '%s' "$_rest" | sed 's/\t/, /g'))." >&2
+    echo "         Both answer to pm-$_rn: rename one of the folders, or remove the stale clone." >&2
+  done <<<"$_clashes"
+fi
+while IFS= read -r _root; do
+  [[ -n "$_root" ]] || continue
+  _rn=$(aw_main_repo_name "$_root")
+  _other=$(aw_role_clone_clash "$_root" "pm-$_rn")
+  [[ -n "$_other" ]] || continue
+  echo "Warning: pm-$_rn, the PM of $_root in portfolio $PORTFOLIO, is registered from another" >&2
+  echo "         clone, $_other: a directive to pm-$_rn reaches that clone's PM. Rename one of the" >&2
+  echo "         folders, or remove the stale clone." >&2
+done < <(aw_portfolio_repos "$PORTFOLIO" 2>/dev/null || true)
 
 # The assistant. A director has no repo, so there is no workflow doc to detect
 # a loadout from: --agent, then --impl / AW_IMPL, then the repo we stand in,

@@ -329,11 +329,13 @@ _repo_roots() {
 # registered with. Empty when neither says — the repo is still described, with
 # the default tracker hooks.
 _repo_impl() {
-  local root="$1" name="$2" impl
+  local root="$1" name="$2" owner="${3:-1}" impl
   if impl=$(aw_resolve_impl_in "$root"); then
     printf '%s' "$impl"
     return 0
   fi
+  # A clone that does not own pm-<name> (#427) is not described by its PM.
+  [[ "$owner" == 1 ]] || return 0
   _field "$SESSIONS_DIR/pm-$name.info" LOADOUT
 }
 
@@ -508,7 +510,40 @@ _snapshot_repo() {
   name=$(aw_main_repo_name "$root")
   # task-work builds the base from the raw basename, not the sanitized name.
   wtbase="$(dirname "$root")/$(basename "$root")-worktrees"
-  impl=$(_repo_impl "$root" "$name")
+
+  # Same-named clones (#427): the clone that owns pm-<name> keeps everything
+  # keyed by the name, minus the other clones' workers and reviewers; any other
+  # keeps only its own, and reads and writes no name-keyed file.
+  local clash owner=1 sessions_f="$WORK/sessions.json" messages_f="$WORK/messages.ndjson"
+  clash=$(jq -c --arg r "$root" '.[$r] // null' "$WORK/clashes.json")
+  if [[ "$clash" != null ]]; then
+    local phys
+    phys=$(aw_physical_dir "$root" || printf '%s' "$root")
+    [[ "$(jq -r '.owner // ""' <<<"$clash")" == "$phys" ]] || owner=0
+    clash=$(jq -c --argjson o "$owner" --arg p "$phys" '. + {path: $p, is_owner: ($o == 1)}' <<<"$clash")
+    sessions_f="$w/sessions.json"
+    messages_f="$w/messages.ndjson"
+    # A role is this clone's when its REPO= is the checkout or one of its
+    # worktrees, another clone's when it is one of theirs. A role no path
+    # places stays with the owner.
+    jq -c --arg me "$phys" --argjson clash "$clash" --argjson owner "$owner" \
+      --slurpfile repos "$WORK/session-repos.json" '
+      def under($p; $r): $p == $r or ($p | startswith($r + "-worktrees/"));
+      $repos[0] as $R
+      | def own: ($R[.] // null) as $p | $p != null and under($p; $me);
+        def foreign: ($R[.] // null) as $p | $p != null and any($clash.paths[] | select(. != $me); under($p; .));
+        def keep: if $owner == 1 then (foreign | not) else own end;
+      with_entries(select(.key | keep))' "$WORK/sessions.json" > "$sessions_f"
+    jq -c --arg me "$phys" --argjson clash "$clash" --argjson owner "$owner" \
+      --slurpfile repos "$WORK/session-repos.json" '
+      def under($p; $r): $p == $r or ($p | startswith($r + "-worktrees/"));
+      $repos[0] as $R
+      | def own: ($R[.] // null) as $p | $p != null and under($p; $me);
+        def foreign: ($R[.] // null) as $p | $p != null and any($clash.paths[] | select(. != $me); under($p; .));
+      select(if $owner == 1 then (((.from // "") | foreign) or ((.to // "") | foreign)) | not
+             else ((.from // "") | own) or ((.to // "") | own) end)' "$WORK/messages.ndjson" > "$messages_f"
+  fi
+  impl=$(_repo_impl "$root" "$name" "$owner")
   tracker=""; agent=""; doc=""
   if [[ -n "$impl" ]]; then
     tracker="${impl##*-}"
@@ -524,6 +559,10 @@ _snapshot_repo() {
   fi
 
   cache="$MONITOR_HOME/$name"
+  # Not the owner of a clashing name (#427): its queue, note and forge cache
+  # are the owner's. A scratch cache, so this run reads none of them and
+  # writes nothing the owner reads.
+  [[ "$owner" == 1 ]] || cache="$w/cache"
   _handoff_json "$cache/handoff.md" > "$w/handoff.json"
   prev='{}'
   [[ -s "$cache/forge.json" ]] && prev=$(jq -c . "$cache/forge.json" 2>/dev/null || echo '{}')
@@ -648,7 +687,7 @@ _snapshot_repo() {
     jq -cn --arg name "$stream" --arg role "pm-$name-$stream" --arg source "$ssrc" \
       --slurpfile next "$w/stream-next.ndjson" --slurpfile handoff "$w/stream-handoff.json" \
       '{name: $name, role: $role, next_source: $source, next: $next, handoff: $handoff[0]}' >> "$w/streams.ndjson"
-  done < <(_streams_of "$name" "$w/inflight.ndjson")
+  done < <([[ "$owner" == 1 ]] && _streams_of "$name" "$w/inflight.ndjson")
 
   # --- done: merged PRs that deliver an item, newest first. Each is fetched
   # once and cached for good; under --local only cached ones are shown.
@@ -731,8 +770,9 @@ _snapshot_repo() {
     --argjson kiro_busy_stale "$KIRO_BUSY_STALE_SECS" \
     --argjson open_prs "$open_prs" --argjson merged "$merged_index" \
     --argjson delivery "$THRESHOLDS" --argjson open_numbers "$open_numbers" \
-    --slurpfile sessions "$WORK/sessions.json" \
-    --slurpfile messages "$WORK/messages.ndjson" \
+    --argjson name_clash "$clash" \
+    --slurpfile sessions "$sessions_f" \
+    --slurpfile messages "$messages_f" \
     --slurpfile inflight "$w/inflight.ndjson" \
     --slurpfile reviewer_infos "$w/reviewers.ndjson" \
     --slurpfile orphans "$w/orphans.ndjson" \
@@ -751,6 +791,52 @@ ROOTS=$(_repo_roots) || exit 1
 _sessions_json > "$WORK/sessions.json"
 [[ -s "$WORK/sessions.json" ]] || echo '{}' > "$WORK/sessions.json"
 _messages_ndjson > "$WORK/messages.ndjson"
+
+# --- same-named clones (#427). Two roots with one name are two clones whose
+# PM address, queue, handoff note and forge cache are all keyed by that name.
+# The PM's session file says which path registered it (REPO=): that clone owns
+# the name-keyed state, and only it is shown with it. clashes.json maps each
+# clashing root, as ROOTS spells it, to {paths, owner}: every clone's physical
+# path and the owner's, or null when no PM session names any of them.
+# session-repos.json maps the roles of those names to their physical REPO=, so
+# each clone keeps only its own workers' and reviewers' sessions and mail.
+echo '{}' > "$WORK/clashes.json"
+echo '{}' > "$WORK/session-repos.json"
+CLASH_TSV=$(printf '%s\n' "$ROOTS" | while IFS= read -r r; do
+  [[ -n "$r" ]] || continue
+  printf '%s\t%s\t%s\n' "$(aw_main_repo_name "$r")" "$r" "$(aw_physical_dir "$r" || printf '%s' "$r")"
+done | awk -F '\t' '
+  # Two clones are two distinct physical paths: one checkout named twice (a
+  # symlinked spelling beside the real one) is no clash with itself.
+  { line[NR] = $0; name[NR] = $1; if (!seen[$1 "\t" $3]++) n[$1]++ }
+  END { for (i = 1; i <= NR; i++) if (n[name[i]] > 1) print line[i] }')
+if [[ -n "$CLASH_TSV" ]]; then
+  _owners=""
+  for _n in $(printf '%s\n' "$CLASH_TSV" | cut -f1 | sort -u); do
+    _o=$(aw_session_main_root "$SESSIONS_DIR/pm-$_n.info" || true)
+    _owners+="$_n"$'\t'"$_o"$'\n'
+  done
+  jq -Rsc --arg owners "$_owners" '
+    ($owners | split("\n") | map(select(. != "") | split("\t") | {key: .[0], value: (.[1] // "")}) | from_entries) as $o
+    | split("\n") | map(select(. != "") | split("\t") | {name: .[0], root: .[1], phys: .[2]})
+    | group_by(.name)
+    | map((reduce (.[] | .phys) as $p ([]; if index([$p]) != null then . else . + [$p] end)) as $paths | .[0].name as $n
+          | ($o[$n] // "") as $own
+          | (if ($paths | index([$own])) != null then $own else null end) as $owner
+          | .[] | {key: .root, value: {name: $n, paths: $paths, owner: $owner}})
+    | from_entries' <<<"$CLASH_TSV" > "$WORK/clashes.json"
+  _cnames=" $(printf '%s\n' "$CLASH_TSV" | cut -f1 | sort -u | tr '\n' ' ')"
+  for f in "$SESSIONS_DIR"/*.info; do
+    [[ -f "$f" ]] || continue
+    _rn=$(_field "$f" REPO_NAME)
+    if [[ -n "$_rn" ]]; then
+      [[ "$_cnames" == *" $_rn "* ]] || continue
+    fi
+    _p=$(aw_physical_dir "$(_field "$f" REPO)") || continue
+    printf '%s\t%s\n' "$(basename "$f" .info)" "$_p"
+  done | jq -Rsc 'split("\n") | map(select(. != "") | split("\t") | {key: .[0], value: .[1]}) | from_entries' \
+    > "$WORK/session-repos.json"
+fi
 
 # Every repo name radio knows, so a role is attributed to the longest repo name
 # it starts with: `worker-task-force-x` belongs to task-force, not to `task`.

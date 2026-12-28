@@ -1802,7 +1802,8 @@ Add script path variables to `tests/helpers/common.bash`. The runner picks up ev
 
 `main` is protected via the GitHub API (not a YAML file), so the config lives off-repo. The current rules:
 
-- Required status checks (all four must be green before merge): `ShellCheck`, `Bats tests (ubuntu-latest)`, `Bats tests (macos-latest)`, `Loadout drift check`
+- Required status checks (all three must be green before merge): `ShellCheck`, `Bats tests (ubuntu-latest)`, `Loadout drift check`
+- `Bats tests (macos-latest)` runs on every PR but is **not** required (#421): GitHub's macOS runner pool goes through shortages in which the job is cancelled in the queue with zero steps run. It also runs nightly on `main` (and on demand, `gh workflow run ci.yml`), and a nightly failure that ran steps opens or updates an issue labelled `ci-macos`. A macOS run that ran steps and failed still blocks a merge by convention; see the Green rule in `.claude/gh-workflow.md`.
 - `strict=true` — PR branch must be up-to-date with `main`
 - `enforce_admins=true` — the maintainer can't bypass either
 - Force-pushes and branch deletion blocked
@@ -1817,7 +1818,6 @@ gh api -X PUT repos/martin-conur/task-force/branches/main/protection --input - <
     "contexts": [
       "ShellCheck",
       "Bats tests (ubuntu-latest)",
-      "Bats tests (macos-latest)",
       "Loadout drift check"
     ]
   },
@@ -1825,6 +1825,15 @@ gh api -X PUT repos/martin-conur/task-force/branches/main/protection --input - <
   "required_pull_request_reviews": null,
   "restrictions": null
 }
+JSON
+```
+
+To drop only the macOS context from the existing rules (#421), leaving the rest as they are:
+
+```bash
+gh api -X DELETE repos/martin-conur/task-force/branches/main/protection/required_status_checks/contexts \
+  --input - <<'JSON'
+["Bats tests (macos-latest)"]
 JSON
 ```
 

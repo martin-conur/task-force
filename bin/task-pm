@@ -104,8 +104,9 @@ loadouts). Run from inside a task-force-initialized git repo.
                     the repo's active one, for this launch only. Both loadouts
                     must be installed (task-config add assistant, #293).
 --force             Launch even though this repo's PM looks live in another
-                    tab (#301). Without it task-pm refuses, so a claude PM and
-                    a kiro PM never split one inbox's wakes.
+                    tab (#301), or its address belongs to another clone with
+                    this folder name (#427). Without it task-pm refuses, so a
+                    claude PM and a kiro PM never split one inbox's wakes.
 --profile <name>    Launch the PM with profile <name> from
                     ~/.task-force/profiles.toml (#355): a gateway's base URL,
                     model pins and the variable its key is read from.
@@ -152,6 +153,12 @@ Whenever it goes ahead over an earlier session file it retires it with
 radio unregister --manual, so the new register is fresh: it prints the offline
 backlog, the board digest (task-monitor-snapshot --brief) and the previous
 PM's handoff note (task-monitor-queue handoff --help).
+
+Same-named clones (#427): the PM's address is pm-<folder name>, so two
+clones of a repo in different parent folders share one inbox, queue and
+handoff note. task-pm refuses while this role's radio session file registered
+from a different main checkout (its REPO=), naming both paths: rename one of
+the folders, or remove the stale clone. --force takes the address over.
 
 Switch a running PM without relaunching (#385): radio auto-submit on|off|status,
 with --for <duration> / --until <time> and --note <away mandate>.
@@ -243,6 +250,23 @@ if [[ -n "$_clash" && -z "$FORCE" ]]; then
   exit 1
 fi
 PM_ROLE=$(aw_pm_role "$REPO_NAME" "$STREAM")
+# Another clone with this folder name (#427): its PM registered this address
+# from a different main checkout, live or not. Going ahead would take over its
+# inbox, queue and handoff note, which nothing ties to a path. --force does.
+_clone=$(aw_role_clone_clash "$REPO_ROOT" "$PM_ROLE")
+if [[ -n "$_clone" && -z "$FORCE" ]]; then
+  _here=$(aw_physical_dir "$(aw_main_repo_root "$REPO_ROOT")" || printf '%s' "$REPO_ROOT")
+  {
+    echo "Error: $PM_ROLE belongs to another clone named '$REPO_NAME': its radio session registered from"
+    echo "         $_clone"
+    echo "       and this checkout is"
+    echo "         $_here"
+    echo "       A repo's task-force identity is its folder name, so both would share one PM inbox,"
+    echo "       Next queue and handoff note. Rename one of the two folders, or remove the stale clone."
+    echo "       To take the address over for this checkout anyway: task-pm --force"
+  } >&2
+  exit 1
+fi
 PM_SCOPE="for this repo"
 [[ -n "$STREAM" ]] && PM_SCOPE="for stream '$STREAM' of this repo"
 # Same fail-fast placement, and for the same reason as the REPO_NAME check

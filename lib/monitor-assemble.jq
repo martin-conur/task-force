@@ -274,7 +274,15 @@ def status($pr; $last_review; $has_reviewer):
       + (if ($stale_queue | length) > 0 then
            [{kind: "queue-stale", items: $stale_queue,
              text: "queued over \($delivery.queue_days)d, never dispatched: \($stale_queue | map("\(label_of) (\(.days)d)") | join(", "))"}]
-         else [] end) ) as $dsignals
+         else [] end)
+      # Same-named clones (#427): one name, one PM address, queue and note.
+      + (if $name_clash == null then [] else
+           [{kind: "name-clash", paths: $name_clash.paths, owner: $name_clash.owner,
+             text: ("name clash: \($name_clash.paths | join(", "))"
+                    + (if $name_clash.owner == null then " (no PM session names any of them: pm-\($name), its queue and note are shown on none)"
+                       elif $name_clash.is_owner then " (pm-\($name), its queue and note are this one's)"
+                       else " (pm-\($name), its queue and note are \($name_clash.owner)'s)" end))}]
+         end) ) as $dsignals
     | {thresholds: $delivery,
        pm_live: $pm_live,
        merges: $merges,
@@ -322,3 +330,6 @@ def status($pr; $last_review; $has_reviewer):
     handoff: ($handoff[0] // null)
   }
   + (if $delivery_obj == null then {} else {delivery: $delivery_obj} end)
+  # Same-named clones (#427): every clone's path and the one that owns the
+  # name-keyed state (pm-<name>, its queue and note), or null when none does.
+  + (if $name_clash == null then {} else {name_clash: {paths: $name_clash.paths, owner: $name_clash.owner}} end)

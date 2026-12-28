@@ -59,6 +59,12 @@ repo's main checkout. A glob keeps only the repos it matches: a plain
 directory, or a directory inside a repo, is skipped. A repo may be in several
 portfolios.
 
+A repo's task-force identity is its folder name, so two clones in different
+parent folders (~/gits/work/etl, /srv/etl) are both `etl`: one PM address,
+one queue, one handoff note. add and show warn when members share a name;
+the portfolio digest attaches that state only to the clone its PM's radio
+session registered from, and marks the others `name clash`.
+
 Names are lowercase letters, digits and dashes. The files are
 ${TASK_FORCE_HOME:-~/.task-force}/portfolios/<name>.toml:
 
@@ -164,6 +170,24 @@ _loadout_of() {
   fi
 }
 
+# Warn, on stderr, for each repo name two or more members share (#427). A
+# repo's task-force identity is its folder name, so same-named clones share one
+# PM address, queue and handoff note; the digest shows the clash instead.
+_warn_name_clashes() {
+  local name="$1" clashes rn rest
+  clashes=$(aw_portfolio_name_clashes "$name" 2>/dev/null) || return 0
+  [[ -n "$clashes" ]] || return 0
+  while IFS=$'\t' read -r rn rest; do
+    {
+      echo "Warning: $name holds more than one repo named '$rn':"
+      printf '%s\n' "$rest" | tr '\t' '\n' | sed 's/^/           /'
+      echo "         They share one PM address (pm-$rn), Next queue and handoff note, so the"
+      echo "         portfolio digest attaches that state only to the clone whose path its PM's"
+      echo "         radio session names. Rename one of the folders, or remove the stale clone."
+    } >&2
+  done <<<"$clashes"
+}
+
 cmd_show() {
   _need_name "${1:-}"
   local name="$1" entries entry status path thresholds key value source
@@ -190,6 +214,7 @@ cmd_show() {
       esac
     done < <(aw_portfolio_resolve_entry "$entry")
   done <<<"$entries"
+  _warn_name_clashes "$name"
 }
 
 cmd_add() {
@@ -223,6 +248,7 @@ cmd_add() {
   if [[ "$added" -gt 0 || ! -f "$(aw_portfolio_file "$name")" ]]; then
     printf '%s\n' "$entries" | _write "$name"
   fi
+  _warn_name_clashes "$name"
 }
 
 cmd_rm() {

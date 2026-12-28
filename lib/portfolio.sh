@@ -54,6 +54,8 @@
 #   aw_portfolio_containing <repo>...  the portfolios holding any of the repos (#414)
 #   aw_portfolio_director_roles <repo>...
 #                                      their directors, `director-<name>` space-separated
+#   aw_portfolio_name_clashes <name>   members that share a repo name (#427),
+#                                      `<repo-name>\t<path>\t<path>...` per name
 
 # shellcheck source=lib/repo-name.sh
 source "$(dirname "${BASH_SOURCE[0]}")/repo-name.sh"
@@ -332,4 +334,24 @@ aw_portfolio_containing() {
 # TASK_FORCE_DIRECTOR_ROLES.
 aw_portfolio_director_roles() {
   aw_portfolio_containing "$@" | awk 'NF { printf "%s%s", (n++ ? " " : ""), "director-" $0 }'
+}
+
+# aw_portfolio_name_clashes <name>
+#
+# The portfolio's members that share a repo name (#427): two clones of one
+# remote in different parent folders are both `<name>`, so they share one PM
+# address, queue and handoff note. One `<repo-name>\t<path>\t<path>...` line per
+# shared name, the paths in entry order; nothing when every name is its own.
+# Fails as aw_portfolio_entries does.
+aw_portfolio_name_clashes() {
+  local repos root
+  repos=$(aw_portfolio_repos "$1") || return $?
+  [[ -n "$repos" ]] || return 0
+  while IFS= read -r root; do
+    [[ -n "$root" ]] || continue
+    printf '%s\t%s\n' "$(aw_main_repo_name "$root")" "$root"
+  done <<<"$repos" | awk -F '\t' '
+    !($1 in paths) { order[++n] = $1 }
+    { paths[$1] = paths[$1] "\t" $2; count[$1]++ }
+    END { for (i = 1; i <= n; i++) if (count[order[i]] > 1) print order[i] paths[order[i]] }'
 }

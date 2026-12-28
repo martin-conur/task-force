@@ -45,6 +45,7 @@ Revisions within version 1:
 |---|---|
 | #412 | top-level `portfolio`, repo `delivery` (both with `--portfolio` only), `next.items[].queued_at`. Additive, so still `1`: task-monitor refuses any other version, and the portfolio document is the one it reads |
 | #413 | top-level `directors`, and `portfolio.handoff`. Additive |
+| #427 | repo `name_clash` (only on a repo that shares its name with another in the document), and the `name-clash` delivery signal. Additive |
 
 ## Top level
 
@@ -76,6 +77,7 @@ Revisions within version 1:
 | `attention` | object | `active` and `signals` |
 | `handoff` | object \| null | the previous PM's handoff note (see below), or null |
 | `delivery` | object | with `--portfolio` only: whether work is moving (see [`delivery`](#delivery)) |
+| `name_clash` | object | only when another repo in the document has the same `name` (#427): two clones in different parent folders, which share one PM address, queue and handoff note. `paths`, every such clone's physical path in document order, and `owner`, the one `pm-<name>.info`'s `REPO=` resolves to, or null when it names none of them. Only the owner carries the PM session, its unread mail, the queue, the handoff note and the stream PMs; every other clone reports none, and reads and writes no `monitor/<name>/` file. Workers and reviewers go by their own session's `REPO=`, a worktree of one clone |
 
 ### `pm`
 
@@ -295,6 +297,7 @@ Each signal has a `kind`, a `text` in words, and its own fields:
 | `merge-drought` | something is in flight or next, and the last merge the forge lists is over `drought_days` ago. A repo with no merged PR at all is not judged: how long it has gone without one is unknown | `last_merged_at` |
 | `merged-issue-open` | a PR merged within `drought_days` delivered an item (`Closes #N`) that is still open on the tracker. The look-back is every merge in that window, not only Done's (the last 24h or the last 10), so an older merge is not missed once newer ones push it out of Done. gh only: the other trackers cannot say, so it never fires there | `items: [{number, label, pr, merged_at}]` |
 | `queue-stale` | a queue item's `queued_at` is over `queue_days` ago. `task-work` drops what it dispatches, so a queued item has never been dispatched | `items: [{ref, label, queued_at, days}]` |
+| `name-clash` | the repo carries [`name_clash`](#repo) (#427). The text is `name clash: <path>, <path>` and says which clone the PM's state is shown on; the digest prints it unclipped | `paths`, `owner` |
 
 The thresholds default to 3 days, 24 hours, 7 days and 7 days. A portfolio
 overrides any of them in a `[signals]` table after its `repos` array

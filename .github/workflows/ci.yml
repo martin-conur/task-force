@@ -7,15 +7,32 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The macOS runner pool goes through shortages in which a job is cancelled
+  # in the queue, never acquired, with zero steps run (#421). So
+  # 'Bats tests (macos-latest)' is not a required check: it runs on every PR
+  # when a runner shows up, and again nightly on main (schedule runs on the
+  # default branch) and on demand. Those two triggers run only that job.
+  schedule:
+    - cron: '23 6 * * *'
+  workflow_dispatch:
+    inputs:
+      file-issue:
+        description: File the ci-macos tracking issue if the job fails (the nightly run always does)
+        type: boolean
+        default: false
 
 jobs:
   test:
     name: Bats tests
     runs-on: ${{ matrix.os }}
+    # Counts from when a runner picks the job up, not from the queue: a run
+    # takes 20-36 minutes on macOS, so this only ends a hung run. A job that
+    # never gets a runner is still cancelled by GitHub, after about 15 minutes.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["macos-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,12 +41,65 @@ jobs:
       - name: Run tests
         run: ./run_tests.sh
 
+  # A nightly (or dispatched with file-issue) macOS bats job that ran steps and
+  # did not succeed opens one tracking issue labelled ci-macos, or comments on
+  # it while it is open, so a macOS-only break is not silent. A zero-step
+  # cancel is the runner shortage, not a test result, and files nothing.
+  macos-report:
+    name: Report macOS bats failure
+    needs: test
+    if: >-
+      always() && needs.test.result != 'success' && needs.test.result != 'skipped'
+      && (github.event_name == 'schedule'
+          || (github.event_name == 'workflow_dispatch' && inputs.file-issue))
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: File or update the ci-macos issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REF: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          job=$(gh run view "$RUN_ID" --repo "$REPO" --json jobs \
+            --jq '[.jobs[] | select(.name == "Bats tests (macos-latest)")][0]
+                  | "\(.conclusion) \(.steps | length)"')
+          read -r conclusion steps <<<"$job"
+          echo "Bats tests (macos-latest): conclusion=$conclusion steps=$steps"
+          if [ "${steps:-0}" -eq 0 ]; then
+            echo "Zero steps run: the runner was never acquired. Not a test failure; nothing filed."
+            exit 0
+          fi
+
+          gh label create ci-macos --repo "$REPO" --color d93f0b \
+            --description "The macOS bats job failed on a nightly or dispatched run" 2>/dev/null || true
+
+          body=$(printf '%s\n' \
+            "The macOS bats job ran and ended \`$conclusion\` ($EVENT on \`$REF\` at $SHA)." \
+            "" \
+            "Run: $RUN_URL")
+          num=$(gh issue list --repo "$REPO" --label ci-macos --state open \
+            --limit 1 --json number --jq '.[0].number // empty')
+          if [ -n "$num" ]; then
+            printf '%s\n' "$body" | gh issue comment "$num" --repo "$REPO" --body-file -
+          else
+            printf '%s\n' "$body" | gh issue create --repo "$REPO" --label ci-macos \
+              --title "CI: 'Bats tests (macos-latest)' is failing" --body-file -
+          fi
+
   # jq 1.6 is the supported floor (#296), and it rejects programs 1.7+ accept:
   # `$label` (a keyword in 1.6) broke every jira/notion snapshot while this
   # matrix, on the runners' newer jq, stayed green. So the suite runs once more
   # with the official 1.6 binary first on PATH.
   test-jq16:
     name: Bats tests (jq 1.6)
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -55,6 +125,7 @@ jobs:
 
   lint:
     name: ShellCheck
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -69,6 +140,7 @@ jobs:
 
   drift-check:
     name: Loadout drift check
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -80,6 +152,8 @@ jobs:
   # `rust-version` in monitor/Cargo.toml honest (ratatui 0.30 needs 1.88).
   rust:
     name: Rust (${{ matrix.os }})
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    timeout-minutes: 20
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -113,6 +187,7 @@ jobs:
 
   rust-msrv:
     name: Rust MSRV (1.88)
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     defaults:
       run:

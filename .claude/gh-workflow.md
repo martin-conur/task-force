@@ -198,3 +198,15 @@ verbatim via `task-init`). In **this** repo it resolves to:
   run. Prove one exists for the exact SHA —
   `gh run list -c "$(git rev-parse HEAD)" --limit 1 --json databaseId --jq 'length'`
   must be non-zero. See #194 for the two occurrences that made this a gate.
+- **macOS bats: a cancel is not a failure** (#421) — the required checks are
+  `ShellCheck`, `Bats tests (ubuntu-latest)` and `Loadout drift check`.
+  `Bats tests (macos-latest)` runs on every PR but is not required, because the
+  macOS runner pool goes through shortages. Tell its two red states apart with
+  `gh run view <id> --json jobs --jq '.jobs[] | select(.name == "Bats tests (macos-latest)") | {conclusion, steps: (.steps | length)}'`:
+  - **Ran steps and failed** (any steps, conclusion not `success`): a real
+    macOS failure. It blocks the merge as before: fix it in the PR.
+  - **Zero-step cancel** (`conclusion == "cancelled"`, `steps == 0`, "not
+    acquired by Runner"): no test ran. The worker reports it, the PM re-runs it
+    once (`gh run rerun <id> --failed`), and if it is still unrunnable the PR
+    merges on the required checks. The nightly run on `main` covers macOS, and
+    a nightly failure that ran steps opens or updates the `ci-macos` issue.

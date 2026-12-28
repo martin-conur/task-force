@@ -18,9 +18,11 @@
 #   - a path inside a git repo resolves to that repo's MAIN checkout, through
 #     lib/repo-name.sh's common-dir logic, so a worktree path names its repo.
 #     The path printed is physical (symlinks resolved), so one repo is one path;
-#   - a glob keeps only the matches that are the top of a git worktree (main or
-#     linked), each resolved the same way. A plain directory, or a subdirectory
-#     of a repo, matched by a glob is skipped silently;
+#   - a glob keeps only the matches that are the top of a repo's MAIN checkout,
+#     each resolved the same way. A plain directory, a subdirectory of a repo,
+#     or a linked worktree (#426: not a separate repo; its main checkout is
+#     either matched by the glob too or deliberately left out) matched by a
+#     glob is skipped silently;
 #   - a path that does not exist, or a glob that matches nothing, is `missing`;
 #     an existing path in no git repo is `not-a-repo`.
 # A repo may be in several portfolios, and twice in one: it is listed once.
@@ -176,6 +178,19 @@ _aw_portfolio_is_worktree_top() {
   [[ "$real" == "$top" ]]
 }
 
+# Whether <dir> is in a linked worktree (#426): its git dir is not the repo's
+# common dir. A submodule's `.git` is a file too, but its git dir is its own
+# common dir, so this does not call it a worktree.
+_aw_portfolio_is_linked_worktree() {
+  local gitdir common
+  gitdir=$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null) || return 1
+  common=$(git -C "$1" rev-parse --git-common-dir 2>/dev/null) || return 1
+  case "$common" in /*) : ;; *) common="$1/$common" ;; esac
+  gitdir=$(cd -P "$gitdir" 2>/dev/null && pwd -P) || return 1
+  common=$(cd -P "$common" 2>/dev/null && pwd -P) || return 1
+  [[ "$gitdir" != "$common" ]]
+}
+
 # The main checkout of the repo holding <dir>, as a physical path. Physical,
 # because git answers a linked worktree's common dir with symlinks resolved
 # (/private/var on macOS) and a main worktree's relative to the path given
@@ -191,9 +206,10 @@ _aw_portfolio_main_root() {
 #
 # One `<status>\t<path>` line per thing the entry names: `repo\t<main root>`,
 # `missing\t<path or pattern>`, `not-a-repo\t<path>`. A glob prints one `repo`
-# line per repo it matches, or one `missing` line when it matches none.
+# line per repo it matches, each once, or one `missing` line when it matches
+# none (a glob that matches only linked worktrees matches none).
 aw_portfolio_resolve_entry() {
-  local entry path match root any=0
+  local entry path match root any=0 seen=$'\n'
   entry="$1"
   path=$(_aw_portfolio_expand_tilde "$entry")
   if _aw_portfolio_is_glob "$path"; then
@@ -209,7 +225,11 @@ aw_portfolio_resolve_entry() {
       for match in "${matches[@]}"; do
         [[ -d "$match" ]] || continue
         _aw_portfolio_is_worktree_top "$match" || continue
+        ! _aw_portfolio_is_linked_worktree "$match" || continue
         root=$(_aw_portfolio_main_root "$match") || continue
+        # Once per root: two matches can name one repo (a symlink to it).
+        case "$seen" in *$'\n'"$root"$'\n'*) continue ;; esac
+        seen+="$root"$'\n'
         printf 'repo\t%s\n' "$root"
         any=1
       done

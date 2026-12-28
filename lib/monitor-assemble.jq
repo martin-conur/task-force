@@ -330,6 +330,10 @@ def status($pr; $last_review; $has_reviewer):
     handoff: ($handoff[0] // null)
   }
   + (if $delivery_obj == null then {} else {delivery: $delivery_obj} end)
-  # Same-named clones (#427): every clone's path and the one that owns the
-  # name-keyed state (pm-<name>, its queue and note), or null when none does.
-  + (if $name_clash == null then {} else {name_clash: {paths: $name_clash.paths, owner: $name_clash.owner}} end)
+  # Same-named clones (#427): every clone's physical path, this one's, the one
+  # that owns the name-keyed state (pm-<name>, its queue and note) or null when
+  # none does, and whether this is it. `root` is spelled as the repo was named,
+  # so it is no match for the physical paths: compare with is_owner.
+  + (if $name_clash == null then {} else
+       {name_clash: {paths: $name_clash.paths, path: $name_clash.path,
+                     owner: $name_clash.owner, is_owner: $name_clash.is_owner}} end)

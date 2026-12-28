@@ -44,11 +44,11 @@ def trend_metrics:
     | (.delivery // {}) as $d
     | "",
       # Same-named clones (#427) are told apart by their path.
-      ( [ "== \(.name) (\(.loadout // "not initialized"))\(if .name_clash != null then " at \(.root)" else "" end) ==",
+      ( [ "== \(.name) (\(.loadout // "not initialized"))\(if .name_clash != null then " at \(.name_clash.path)" else "" end) ==",
           ( "PM: "
             # A same-named clone that does not own pm-<name> (#427): its PM
             # address is the other clone's, so it has none of its own.
-            + (if .name_clash != null and .name_clash.owner != .root then
+            + (if .name_clash != null and (.name_clash.is_owner | not) then
                  (if .name_clash.owner == null then "none: no pm-\(.name) session names a clone of this name"
                   else "none of its own: pm-\(.name) is \(.name_clash.owner)'s" end)
                elif .pm.alias_of != null then "via \(.pm.alias_of)" + (if $d.pm_live then "" else ", not live" end)

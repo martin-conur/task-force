@@ -77,7 +77,7 @@ Revisions within version 1:
 | `attention` | object | `active` and `signals` |
 | `handoff` | object \| null | the previous PM's handoff note (see below), or null |
 | `delivery` | object | with `--portfolio` only: whether work is moving (see [`delivery`](#delivery)) |
-| `name_clash` | object | only when another repo in the document has the same `name` (#427): two clones in different parent folders, which share one PM address, queue and handoff note. `paths`, every such clone's physical path in document order, and `owner`, the one `pm-<name>.info`'s `REPO=` resolves to, or null when it names none of them. Only the owner carries the PM session, its unread mail, the queue, the handoff note and the stream PMs; every other clone reports none, and reads and writes no `monitor/<name>/` file. Workers and reviewers go by their own session's `REPO=`, a worktree of one clone |
+| `name_clash` | object | only when another repo in the document has the same `name` (#427): two clones in different parent folders, which share one PM address, queue and handoff note. `paths`, every such clone's physical path in document order; `path`, this clone's physical path (`root` is spelled as the repo was named, so through a symlink it can differ); `owner`, the one `pm-<name>.info`'s `REPO=` resolves to, or null when it names none of them; and `is_owner`, whether this clone is that one. Test `is_owner`, never `owner` against `root`. Only the owner carries the PM session, its unread mail, the queue, the handoff note and the stream PMs; every other clone reports none, and reads and writes no `monitor/<name>/` file. Workers and reviewers go by their own session's `REPO=`, a worktree of one clone |
 
 ### `pm`
 

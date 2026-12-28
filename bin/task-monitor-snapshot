@@ -520,7 +520,7 @@ _snapshot_repo() {
     local phys
     phys=$(aw_physical_dir "$root" || printf '%s' "$root")
     [[ "$(jq -r '.owner // ""' <<<"$clash")" == "$phys" ]] || owner=0
-    clash=$(jq -c --argjson o "$owner" '. + {is_owner: ($o == 1)}' <<<"$clash")
+    clash=$(jq -c --argjson o "$owner" --arg p "$phys" '. + {path: $p, is_owner: ($o == 1)}' <<<"$clash")
     sessions_f="$w/sessions.json"
     messages_f="$w/messages.ndjson"
     # A role is this clone's when its REPO= is the checkout or one of its
@@ -805,7 +805,11 @@ echo '{}' > "$WORK/session-repos.json"
 CLASH_TSV=$(printf '%s\n' "$ROOTS" | while IFS= read -r r; do
   [[ -n "$r" ]] || continue
   printf '%s\t%s\t%s\n' "$(aw_main_repo_name "$r")" "$r" "$(aw_physical_dir "$r" || printf '%s' "$r")"
-done | awk -F '\t' '{ line[NR] = $0; name[NR] = $1; n[$1]++ } END { for (i = 1; i <= NR; i++) if (n[name[i]] > 1) print line[i] }')
+done | awk -F '\t' '
+  # Two clones are two distinct physical paths: one checkout named twice (a
+  # symlinked spelling beside the real one) is no clash with itself.
+  { line[NR] = $0; name[NR] = $1; if (!seen[$1 "\t" $3]++) n[$1]++ }
+  END { for (i = 1; i <= NR; i++) if (n[name[i]] > 1) print line[i] }')
 if [[ -n "$CLASH_TSV" ]]; then
   _owners=""
   for _n in $(printf '%s\n' "$CLASH_TSV" | cut -f1 | sort -u); do
@@ -816,7 +820,7 @@ if [[ -n "$CLASH_TSV" ]]; then
     ($owners | split("\n") | map(select(. != "") | split("\t") | {key: .[0], value: (.[1] // "")}) | from_entries) as $o
     | split("\n") | map(select(. != "") | split("\t") | {name: .[0], root: .[1], phys: .[2]})
     | group_by(.name)
-    | map(map(.phys) as $paths | .[0].name as $n
+    | map((reduce (.[] | .phys) as $p ([]; if index([$p]) != null then . else . + [$p] end)) as $paths | .[0].name as $n
           | ($o[$n] // "") as $own
           | (if ($paths | index([$own])) != null then $own else null end) as $owner
           | .[] | {key: .root, value: {name: $n, paths: $paths, owner: $owner}})

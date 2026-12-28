@@ -212,7 +212,8 @@ seed_live() {
   assert_equal "$(live '.handoff.text')" '"Carry on with 11."'
   assert_equal "$(live '[.in_flight[].slug]')" '["w"]'
   assert_equal "$(live '[.attention.signals[].kind]')" '["worker-awaiting"]'
-  assert_equal "$(live '.name_clash')" "$(jq -cn --arg a "$LIVE" --arg b "$IDLE" '{paths: [$a, $b], owner: $a}')"
+  assert_equal "$(live '.name_clash')" "$(jq -cn --arg a "$LIVE" --arg b "$IDLE" '{paths: [$a, $b], path: $a, owner: $a, is_owner: true}')"
+  assert_equal "$(idle '.name_clash.is_owner')" false
   # The other clone: none of it.
   assert_equal "$(idle '.pm.state')" 'null'
   assert_equal "$(idle '.next.source')" '"none"'
@@ -259,4 +260,39 @@ seed_live() {
   assert_success
   assert_equal "$(jq -c '.repos[0] | has("name_clash")' <<<"$output")" false
   assert_equal "$(jq -c '[.repos[0].delivery.signals[] | select(.kind == "name-clash")]' <<<"$output")" '[]'
+}
+
+@test "a portfolio entry through a symlink still finds its owner: the digest goes by is_owner (#427)" {
+  ln -s "$T/var" "$T/link"
+  /bin/bash "$TP" add work "$T/link/work/etl" "$IDLE" >/dev/null 2>&1
+  session pm-etl "$T/link/work/etl" 60
+  (cd "$LIVE" && "$QUEUE_CMD" set 11 >/dev/null)
+  run /bin/bash "$SNAP" --portfolio work --local --json
+  assert_success
+  assert_equal "$(jq -c --arg p "$LIVE" '[.repos[] | select(.name_clash.path == $p) | .name_clash.is_owner, .next.source]' <<<"$output")" '[true,"queue"]'
+  run /bin/bash "$SNAP" --portfolio work --local --brief
+  assert_success
+  assert_line "== etl (claude-gh) at $LIVE =="
+  assert_line --partial "its queue and note are this one's)"
+  assert_equal "$(grep -c "^PM: none" <<<"$output")" 1
+  assert_line "PM: none of its own: pm-etl is $LIVE's"
+}
+
+@test "--all: a clone named through a symlink is told apart by path and is_owner, not root (#427)" {
+  ln -s "$T/var" "$T/link"
+  session pm-etl "$T/link/work/etl" 60
+  run /bin/bash "$SNAP" --repo "$IDLE" --all --local --json
+  assert_success
+  # The owner's root is spelled through the link; its path is the real one.
+  assert_equal "$(jq -c '[.repos[] | select(.name_clash.is_owner) | .root, .name_clash.path]' <<<"$output")" \
+    "$(jq -cn --arg r "$T/link/work/etl" --arg p "$LIVE" '[$r, $p]')"
+  assert_equal "$(jq -c --arg p "$IDLE" '[.repos[] | select(.root == $p) | .name_clash.is_owner, .pm.state]' <<<"$output")" '[false,null]'
+}
+
+@test "--all: one checkout named twice, through a symlink and directly, is no clash with itself (#427)" {
+  ln -s "$T/var" "$T/link"
+  session pm-etl "$LIVE" 60
+  run /bin/bash "$SNAP" --repo "$T/link/work/etl" --all --local --json
+  assert_success
+  assert_equal "$(jq -c '[.repos[] | has("name_clash")] | unique' <<<"$output")" '[false]'
 }
